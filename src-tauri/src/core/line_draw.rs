@@ -1447,6 +1447,7 @@ mod tests {
       fill_color: None,
       stroke_color: None,
       render_mode: None,
+      layout_strikeout: false,
     }
   }
 

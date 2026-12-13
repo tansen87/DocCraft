@@ -15,8 +15,8 @@ name = "doccraft_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
-cc = "1"
+tauri-build = { version = "2.8.1", features = [] }
+cc = "1.14.0"
 
 [profile.release]
 lto = "fat"
@@ -27,16 +27,16 @@ codegen-units = 1
 panic = "abort"
 
 [dependencies]
-tauri = { version = "^2", features = ["protocol-asset", "tray-icon"] }
-tauri-plugin-opener = "^2"
-tauri-plugin-dialog = "^2"
-tauri-plugin-clipboard-manager = "^2"
-tauri-plugin-global-shortcut = "^2"
+tauri = { version = "^2.13.1", features = ["protocol-asset", "tray-icon"] }
+tauri-plugin-opener = "^2.7.3"
+tauri-plugin-dialog = "^2.9.0"
+tauri-plugin-clipboard-manager = "^2.5.0"
+tauri-plugin-global-shortcut = "^2.4.1"
 # Signed auto-updates (docs/design/00021). native-tls + system-proxy to reuse
 # the TLS stack the app already links through reqwest, and to honour the
 # Windows system proxy; the v1-compat `zip` feature is unused (we ship NSIS
 # installers as-is).
-tauri-plugin-updater = { version = "^2", default-features = false, features = [
+tauri-plugin-updater = { version = "^2.14.1", default-features = false, features = [
   "native-tls",
   "system-proxy",
 ] }
@@ -47,13 +47,13 @@ ndarray = "0.17"
 pdf-inspector = "1.25.2"
 uuid = { version = "1", features = ["v4"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
-rust_xlsxwriter = "0.99.0"
+rust_xlsxwriter = "0.105.0"
 base64 = "0.23.1"
 # Streaming SHA-256 verification of downloaded / imported model files
 # (docs/design/00022; already in the dependency tree).
 sha2 = "0.11"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-xcap = "0.9.8"
+xcap = "0.10.1"
 png = "0.18"
 
 [target.'cfg(target_os = "windows")'.dependencies]

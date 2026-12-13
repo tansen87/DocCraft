@@ -292,6 +292,7 @@ mod tests {
       is_strikeout: false,
       rotation: 0.0,
       advance_known: false,
+      layout_strikeout: false,
       item_type: ItemType::Text,
       mcid: None,
       baseline_shift: 0.0,
