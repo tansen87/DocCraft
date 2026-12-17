@@ -86,6 +86,14 @@ and Simplified Chinese - switchable at runtime.
   A user keyword list (`watermarkKeywords`) always removes matching text; the
   extraction cache stays unfiltered so toggling never re-decodes the PDF. See
   [design/00023_pdf-watermark-removal.md](./design/00023_pdf-watermark-removal.md).
+- **Memory release on file switch / tray hide** - deleting or switching a PDF
+  releases the backend's cached full-document extraction immediately
+  (`release_pdf_cache`), a new file evicts the previous document before it is
+  decoded, `detect_pdf` no longer runs a full extraction, cached entries over
+  128 MB are not retained, and hiding the window to the tray clears the
+  extraction / OCR engine / layout / screenshot caches and destroys the pdf.js
+  preview (restored on show). See
+  [design/00024_pdf-memory-release-on-file-switch.md](./design/00024_pdf-memory-release-on-file-switch.md).
 - **Paragraph mode** - configurable line-break policy for how extracted text
   lines are joined: **Guided** (default) merges wrapped lines only within
   user-selected table columns, **Smart** merges soft line breaks inside
@@ -379,7 +387,8 @@ Commands (invoked from `src/lib/ipc.ts`):
 
 | Command              | Input                                   | Output                       |
 |----------------------|-----------------------------------------|------------------------------|
-| `detect_pdf`         | `{ path }`                              | `DetectResult` (type, confidence, pages needing OCR, layout) |
+| `detect_pdf`         | `{ path }`                              | `DetectResult` (type, confidence, pages needing OCR, layout) - metadata-only detection, no full extraction (00024) |
+| `release_pdf_cache`  | `{ path? }`                             | `void` - drop the cached full-document extraction for that path (or all) so deleting/switching a PDF releases memory immediately |
 | `convert_pdf`        | `{ path, pageRange?, exclusions? }` - `pageRange` (`"1-5,8,12-14"`) optionally limits output pages; `exclusions` suppresses content within user-drawn regions | `ConvertResult` (`DetectResult` + `markdown` + `processingTimeMs` + `ocrConfidence`) |
 | `hybrid_session_start` | `{ path, ocrPages, pageRange?, exclusions? }` - 1-indexed pages needing OCR; `pageRange` optionally limits text extraction; `exclusions` suppresses content within user-drawn regions | `HybridSessionInfo` (sessionId + `ocrConfigured` + detect info; text pages extracted once and kept on the backend; no engine → OCR pages are skipped, not failed) |
 | `hybrid_page_ocr`    | `{ sessionId, page, imagePng }` - one rendered page | `string` - that page's markdown (local PaddleOCR or remote AI; OCR failures degrade to a `<!-- OCR 失败 … -->` comment) |

@@ -5,6 +5,7 @@ pub mod grid_rebuild;
 pub mod layout;
 pub mod line_draw;
 pub mod md_to_xlsx;
+pub mod memory;
 pub mod migrate;
 pub mod model_files;
 pub mod ocr;

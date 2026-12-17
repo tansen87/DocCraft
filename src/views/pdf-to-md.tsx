@@ -35,6 +35,7 @@ import {
   detectPdf,
   exportMarkdown,
   getAppSettings,
+  releasePdfCache,
   revealExport,
 } from "@/lib/ipc";
 import { ensureMaxConcurrent } from "@/lib/concurrency";
@@ -244,9 +245,12 @@ export function BatchView() {
 
   const removeItem = useCallback(
     (id: string) => {
+      const target = itemsRef.current.find((it) => it.id === id);
       mutate((prev) => prev.filter((it) => it.id !== id));
       queueRef.current = queueRef.current.filter((j) => j.id !== id);
       setActiveItem((cur) => (cur?.id === id ? null : cur));
+      // Release the backend document cache for the removed file right away.
+      if (target) void releasePdfCache(target.path).catch(() => {});
     },
     [mutate],
   );
@@ -273,6 +277,7 @@ export function BatchView() {
     mutate(() => []);
     queueRef.current = [];
     setActiveItem(null);
+    void releasePdfCache().catch(() => {});
   }, [mutate, stop]);
 
   const handleConverted = useCallback(

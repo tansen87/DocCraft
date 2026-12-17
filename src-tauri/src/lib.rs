@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{Listener, Manager};
+use tauri::{Emitter, Listener, Manager};
 
 use crate::core::ocr::HybridStore;
 use crate::core::snip::{SnipStore, get_window_under_cursor};
@@ -58,6 +58,8 @@ fn setup_tray(app: &tauri::AppHandle) -> Result<TrayIcon, Box<dyn std::error::Er
           let _ = window.show();
           let _ = window.set_focus();
         }
+        // Let the webview resume work it released while hidden (00024).
+        let _ = app.emit("app://resume", ());
       }
       "screenshot" => {
         let app = app.clone();
@@ -111,16 +113,19 @@ pub fn update_tray(app: &tauri::AppHandle, enabled: bool) {
 /// pages need OCR. The extraction behind `pages_needing_ocr` is cached so a
 /// following conversion reuses it.
 #[tauri::command]
-async fn detect_pdf(app: tauri::AppHandle, path: String) -> Result<DetectResult, String> {
-  let settings = core::settings::get_app_settings(&app)?;
-  let use_cache = settings.cache_extracted_text;
-  let text_separator = settings.text_separator;
-  tauri::async_runtime::spawn_blocking(move || {
-    core::convert::detect_pdf(&path, use_cache, &text_separator)
-  })
-  .await
-  .map_err(|e| e.to_string())?
-  .map_err(|e| e.to_string())
+async fn detect_pdf(path: String) -> Result<DetectResult, String> {
+  tauri::async_runtime::spawn_blocking(move || core::convert::detect_pdf(&path))
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+/// Release the cached full-document extraction for `path` (or any cached
+/// document when omitted), called when the frontend deletes / closes a PDF so
+/// its memory is returned immediately (docs/design/00024 §5.2).
+#[tauri::command]
+fn release_pdf_cache(path: Option<String>) {
+  core::extract_cache::release(path.as_deref());
 }
 
 /// Convert a PDF to Markdown locally via pdf-inspector.
@@ -714,8 +719,8 @@ pub fn run() {
       // to fully terminate.
       if let Some(window) = app.get_webview_window("main") {
         let app_handle = app.handle().clone();
-        window.on_window_event(move |event| {
-          if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        window.on_window_event(move |event| match event {
+          tauri::WindowEvent::CloseRequested { api, .. } => {
             // Check if tray is still enabled.
             let tray_active = app_handle
               .state::<TrayState>()
@@ -725,13 +730,20 @@ pub fn run() {
               .is_some();
             if tray_active {
               api.prevent_close();
-              // Hide the window instead of destroying it.
+              // Hidden to tray: release working-set caches and tell the
+              // webview to drop its PDF preview before hiding (00024).
+              core::memory::release_working_memory(&app_handle);
+              let _ = app_handle.emit("app://suspend", ());
               if let Some(w) = app_handle.get_webview_window("main") {
                 let _ = w.hide();
               }
             }
             // If tray is not active, let the window close normally.
           }
+          tauri::WindowEvent::Focused(true) => {
+            let _ = app_handle.emit("app://resume", ());
+          }
+          _ => {}
         });
       }
       // Startup update check: delayed and off the render path, so the first
@@ -748,6 +760,7 @@ pub fn run() {
     })
     .invoke_handler(tauri::generate_handler![
       detect_pdf,
+      release_pdf_cache,
       convert_pdf,
       hybrid_session_start,
       hybrid_page_ocr,

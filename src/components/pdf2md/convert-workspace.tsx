@@ -26,6 +26,7 @@ import {
   detectPdf,
   exportMarkdown,
   getAppSettings,
+  releasePdfCache,
   revealExport,
 } from "@/lib/ipc";
 import type {
@@ -328,6 +329,15 @@ export function ConvertWorkspace({
       totalPages: detect?.pageCount ?? Object.keys(pageGeom ?? {}).length,
     };
   }, [excludePages, useForAllPages, pageGeom, detect?.pageCount]);
+
+  // Release the backend extraction cache when this workspace is unmounted
+  // (back to list / file deleted) or switches to another file (00024).
+  useEffect(() => {
+    const current = filePath;
+    return () => {
+      if (current) void releasePdfCache(current).catch(() => {});
+    };
+  }, [filePath]);
 
   useEffect(() => {
     if (initialResult) {

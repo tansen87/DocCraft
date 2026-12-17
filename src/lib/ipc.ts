@@ -31,6 +31,14 @@ import type {
 export const detectPdf = (path: string) =>
   invoke<DetectResult>("detect_pdf", { path });
 
+/**
+ * Drop the backend's cached full-document extraction for `path` (or any
+ * cached document when omitted), so deleting / closing a PDF releases its
+ * memory immediately (docs/design/00024).
+ */
+export const releasePdfCache = (path?: string) =>
+  invoke<void>("release_pdf_cache", { path: path ?? null });
+
 export const convertPdf = (
   path: string,
   pageRange?: string,

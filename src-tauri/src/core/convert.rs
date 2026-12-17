@@ -8,23 +8,16 @@ use crate::models::{ConvertResult, DetectResult, ExcludeRegions, ParagraphMode};
 
 /// Detect-only path: classification + per-page OCR routing signals.
 ///
-/// Runs the real extraction so `pages_needing_ocr` reflects the actual pages
-/// that would need OCR (detection-flagged plus image-only pages whose markdown
-/// is empty) - the status bar shows this before any conversion. The extraction
-/// is cached so a following conversion reuses it instead of decoding the
-/// document again.
-pub fn detect_pdf(
-  path: &str,
-  use_cache: bool,
-  text_separator: &str,
-) -> Result<DetectResult, PdfError> {
+/// Uses pdf-inspector's metadata-only detector (`detect_only`, ~10-50ms) and
+/// deliberately does NOT run a full text extraction or touch the extraction
+/// cache: opening / adding a PDF must not allocate a whole document's
+/// `TextItem`s (docs/design/00024 §5.3). Pages whose extraction comes up empty
+/// without being flagged by the detector are still picked up at conversion
+/// time (`merge_ocr_pages` / `start_session`), so conversion results are
+/// unchanged.
+pub fn detect_pdf(path: &str) -> Result<DetectResult, PdfError> {
   let det = pdf_inspector::detect_pdf(path)?;
-  let ext = extract_cache::cached_extraction(path, use_cache, text_separator)?;
-
-  let mut info = DetectResult::from(&det);
-  info.pages_needing_ocr =
-    grid_rebuild::merge_ocr_pages(&info.pages_needing_ocr, &ext.page_markdowns);
-  Ok(info)
+  Ok(DetectResult::from(&det))
 }
 
 /// Full local conversion with visual line recovery.

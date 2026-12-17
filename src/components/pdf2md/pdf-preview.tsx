@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import * as pdfjs from "pdfjs-dist";
 import { FileText } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -116,6 +117,16 @@ export function PdfPreview({
   const canvasRefs = useRef(new Map<number, HTMLCanvasElement>());
   const renderedRef = useRef(new Set<number>());
   const docRef = useRef<pdfjs.PDFDocumentProxy | null>(null);
+  /** The pdf.js loading task owning the document + worker (for dispose). */
+  const loadingTaskRef = useRef<ReturnType<typeof pdfjs.getDocument> | null>(
+    null,
+  );
+  /** In-flight page render tasks, cancelled on dispose. */
+  const renderTasksRef = useRef(new Map<number, { cancel: () => void }>());
+  const lastPathRef = useRef<string | null>(null);
+  const suspendedRef = useRef(false);
+  /** True while the window is hidden to the tray (docs/design/00024). */
+  const [suspended, setSuspended] = useState(false);
   const resizeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -186,18 +197,93 @@ export function PdfPreview({
     };
   }, []);
 
+  /** Cancel in-flight renders, zero every canvas and destroy the pdf.js
+   * document + worker. Safe to call repeatedly. */
+  const disposeDocument = useCallback(() => {
+    for (const task of renderTasksRef.current.values()) {
+      try {
+        task.cancel();
+      } catch {
+        /* already finished */
+      }
+    }
+    renderTasksRef.current.clear();
+    for (const canvas of canvasRefs.current.values()) {
+      if (canvas.width > 0 || canvas.height > 0) {
+        canvas.width = 0;
+        canvas.height = 0;
+        const ctx = canvas.getContext("2d");
+        ctx?.clearRect(0, 0, 1, 1);
+      }
+    }
+    renderedRef.current.clear();
+    docRef.current = null;
+    const task = loadingTaskRef.current;
+    loadingTaskRef.current = null;
+    if (task) void task.destroy();
+  }, []);
+
+  // Suspend while hidden to the tray: drop the pdf.js document and bitmaps.
+  // Resume reloads the same path (the saved scroll offset is restored).
   useEffect(() => {
+    let alive = true;
+    const unlisten: Array<() => void> = [];
+    const bind = (event: string, handler: () => void) => {
+      void listen(event, handler)
+        .then((u) => {
+          if (alive) unlisten.push(u);
+          else u();
+        })
+        .catch(() => {});
+    };
+    bind("app://suspend", () => {
+      // Snapshot the viewport offset while the window is still laid out.
+      const viewport = surfaceRef.current?.closest(
+        '[data-slot="scroll-area-viewport"]',
+      ) as HTMLElement | null;
+      if (viewport && viewport.clientHeight > 0) {
+        savedScrollTopRef.current = viewport.scrollTop;
+      }
+      suspendedRef.current = true;
+      setSuspended(true);
+    });
+    bind("app://resume", () => {
+      suspendedRef.current = false;
+      setSuspended(false);
+    });
+    return () => {
+      alive = false;
+      unlisten.forEach((u) => u());
+    };
+  }, []);
+
+  useEffect(() => {
+    const pathChanged = lastPathRef.current !== path;
+    if (pathChanged) {
+      lastPathRef.current = path;
+      savedScrollTopRef.current = 0;
+      setAspects({});
+    }
+
+    // Drop whatever the previous run owned (old path / suspend).
+    disposeDocument();
+    setVisible(new Set());
+
+    if (suspended) {
+      // Keep `aspects` so page placeholders keep their height and the saved
+      // scroll offset still maps to the same page on resume.
+      setStatus("loading");
+      setPageCount(null);
+      return;
+    }
+
     let cancelled = false;
     setStatus("loading");
     setPageCount(null);
-    canvasRefs.current.clear();
-    wrapperRefs.current.clear();
-    renderedRef.current.clear();
-    savedScrollTopRef.current = 0;
-    setVisible(new Set());
-    setAspects({});
+    savedScrollTopRef.current = pathChanged ? 0 : savedScrollTopRef.current;
 
     const task = pdfjs.getDocument({ url: convertFileSrc(path) });
+    loadingTaskRef.current = task;
     task.promise
       .then((doc) => {
         if (cancelled) return;
@@ -211,10 +297,9 @@ export function PdfPreview({
 
     return () => {
       cancelled = true;
-      docRef.current = null;
-      task.destroy();
+      disposeDocument();
     };
-  }, [path]);
+  }, [path, suspended, disposeDocument]);
 
   // Snapshot the scroll offset while visible and restore it once the pane is
   // shown again (workspace tabs hide inactive views with display:none, which
@@ -229,7 +314,11 @@ export function PdfPreview({
     if (!viewport) return;
 
     const onScroll = () => {
-      if (paneVisibleRef.current && viewport.clientHeight > 0) {
+      if (
+        paneVisibleRef.current &&
+        !suspendedRef.current &&
+        viewport.clientHeight > 0
+      ) {
         savedScrollTopRef.current = viewport.scrollTop;
       }
     };
@@ -295,13 +384,18 @@ export function PdfPreview({
     let cancelled = false;
 
     const renderPage = async (pageNum: number) => {
-      if (cancelled || renderedRef.current.has(pageNum)) return;
+      if (
+        cancelled ||
+        suspendedRef.current ||
+        renderedRef.current.has(pageNum)
+      )
+        return;
       const canvas = canvasRefs.current.get(pageNum);
       const wrapper = wrapperRefs.current.get(pageNum);
       if (!canvas || !wrapper) return;
       try {
         const page = await doc.getPage(pageNum);
-        if (cancelled) return;
+        if (cancelled || suspendedRef.current) return;
         const width =
           wrapper.clientWidth || surfaceRef.current?.clientWidth || 600;
         const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
@@ -314,9 +408,12 @@ export function PdfPreview({
         if (ctx) {
           ctx.fillStyle = "#ffffff";
           ctx.fillRect(0, 0, canvas.width, canvas.height);
-          await page.render({ canvas, viewport }).promise;
         }
-        if (cancelled) return;
+        const renderTask = page.render({ canvas, viewport });
+        renderTasksRef.current.set(pageNum, renderTask);
+        await renderTask.promise;
+        renderTasksRef.current.delete(pageNum);
+        if (cancelled || suspendedRef.current) return;
         const ratio = base.width / base.height;
         setAspects((prev) =>
           prev[pageNum] ? prev : { ...prev, [pageNum]: ratio.toFixed(4) },
@@ -324,7 +421,12 @@ export function PdfPreview({
         renderedRef.current.add(pageNum);
         page.cleanup();
       } catch {
-        renderedRef.current.add(pageNum);
+        renderTasksRef.current.delete(pageNum);
+        // A cancelled render (dispose / resize) should be retried later; only
+        // real failures are marked as rendered so they are not retried forever.
+        if (!cancelled && !suspendedRef.current) {
+          renderedRef.current.add(pageNum);
+        }
       }
     };
 

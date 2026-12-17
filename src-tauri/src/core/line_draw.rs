@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use pdf_inspector::TextItem;
 use pdf_inspector::extractor::ItemType;
 
-use crate::core::extract_cache;
+use crate::core::extract_cache::{self, FullExtraction};
 use crate::core::md_to_xlsx::parse_md_tables;
 use crate::core::ocr::{LocalOcrEngine, OcrRecognition, RemoteOcrProvider};
 use crate::core::page_marker::page_marker;
@@ -1008,45 +1009,55 @@ pub fn extract_tables_from_draw_lines(
   let is_preview = use_for_all_pages && max_pages.is_some();
   // Extract positioned text once; pdf-inspector decodes each font via its
   // `/ToUnicode` CMap so CJK content is not garbled (raw byte decoding would
-  // produce mojibake for Chinese tables). Only a full-document extraction uses
-  // the cache: previews (first-N pages) decode just what they show and never
-  // populate it, so the whole document isn't parsed just to preview.
-  let items = if !use_cache {
-    extract_text_elements(path, page_filter.as_ref())?
+  // produce mojibake for Chinese tables). A full-document extraction borrows
+  // the shared cache entry (Arc, no clone); previews (first-N pages) / cache-off
+  // decode just what they show and never populate the cache
+  // (docs/design/00024 §5.1).
+  let shared: Option<Arc<FullExtraction>> = if !use_cache {
+    None
   } else if is_preview {
-    // Reuse the full-document cache when present (instant), otherwise decode
-    // only the previewed pages and leave the cache untouched.
-    match extract_cache::peek_items(path) {
-      Some(items) => items,
-      None => extract_text_elements(path, page_filter.as_ref())?,
-    }
+    extract_cache::peek_extraction(path)
   } else {
-    extract_cache::cached_extraction(path, true, text_separator)
-      .map(|ext| ext.items)
-      .map_err(|e| e.to_string())?
+    Some(extract_cache::cached_extraction(path, true, text_separator).map_err(|e| e.to_string())?)
+  };
+  let owned: Option<Vec<TextItem>> = if shared.is_none() {
+    Some(extract_text_elements(path, page_filter.as_ref())?)
+  } else {
+    None
+  };
+  let raw: &[TextItem] = match (&shared, &owned) {
+    (Some(ext), _) => &ext.items,
+    (_, Some(v)) => v,
+    _ => &[],
   };
 
   // Drop watermark items before columns are cut (docs/design/00023). Repetition
-  // statistics need the full document: when the page filter above decoded only
-  // a subset and the full extraction is cached, scan/filter the cached items
-  // and keep the requested pages.
-  let items = if watermark_opts.enabled {
-    match (page_filter.as_ref(), extract_cache::peek_items(path)) {
-      (Some(pages), Some(all)) => {
-        let scan = watermark::scan(&all, watermark_opts);
-        watermark::filter_items(&all, &scan)
+  // statistics need the full document: when the page filter decoded only a
+  // subset and the full document is cached, scan/filter the cached items and
+  // keep the requested pages. When nothing is filtered, borrow `raw` directly.
+  let filtered: Option<Vec<TextItem>> = if watermark_opts.enabled {
+    let (scan_source, restrict): (&[TextItem], Option<&HashSet<u32>>) =
+      match (&shared, page_filter.as_ref()) {
+        (Some(ext), Some(pages)) => (&ext.items, Some(pages)),
+        _ => (raw, None),
+      };
+    let scan = watermark::scan(scan_source, watermark_opts);
+    if scan.is_empty() {
+      None
+    } else {
+      let kept = watermark::filter_items(scan_source, &scan);
+      Some(match restrict {
+        Some(pages) => kept
           .into_iter()
           .filter(|it| pages.contains(&it.page))
-          .collect()
-      }
-      _ => {
-        let scan = watermark::scan(&items, watermark_opts);
-        watermark::filter_items(&items, &scan)
-      }
+          .collect(),
+        None => kept,
+      })
     }
   } else {
-    items
+    None
   };
+  let items: &[TextItem] = filtered.as_deref().unwrap_or(raw);
 
   let effective_pages: Vec<PageDrawTable> =
     if let Some(template) = template.filter(|_| use_for_all_pages) {

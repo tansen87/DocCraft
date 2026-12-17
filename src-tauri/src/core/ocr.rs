@@ -954,8 +954,8 @@ pub fn start_session(
     has_encoding_issues: !ocr_set.is_empty() || ext.needs_ocr_flags.iter().any(|&f| f),
     layout: LayoutDto {
       is_complex: ext.is_complex,
-      pages_with_tables: ext.pages_with_tables,
-      pages_with_columns: ext.pages_with_columns,
+      pages_with_tables: ext.pages_with_tables.clone(),
+      pages_with_columns: ext.pages_with_columns.clone(),
     },
   };
 
