@@ -184,21 +184,37 @@ const existing = new Set(
 );
 
 async function upload(filename, data, type) {
-  const form = new FormData();
-  const blob =
-    data instanceof Blob
-      ? data
-      : new Blob([data], { type: type ?? "application/octet-stream" });
-  // Gitee has no asset update endpoint; an existing release is already
-  // synced, so skip by name (re-running the workflow stays idempotent).
   if (existing.has(filename)) {
     console.log(`Skipping existing Gitee asset ${filename}`);
     return;
   }
-  form.append("file", blob, filename);
+  // Build the multipart body ourselves and send a Buffer with an explicit
+  // Content-Length: Node 20's fetch/FormData streams the upload chunked and
+  // Gitee's attach endpoint never answers that from CI runners (5-minute
+  // headers timeout). A fixed-length body works reliably.
+  const boundary = `----DocCraft${Date.now().toString(16)}${Math.random()
+    .toString(16)
+    .slice(2)}`;
+  const payload = Buffer.isBuffer(data)
+    ? data
+    : Buffer.from(typeof data === "string" ? data : String(data), "utf8");
+  const contentType = type ?? "application/octet-stream";
+  const head = Buffer.from(
+    `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
+      `Content-Type: ${contentType}\r\n\r\n`,
+    "utf8",
+  );
+  const tail = Buffer.from(`\r\n--${boundary}--\r\n`, "utf8");
+  const body = Buffer.concat([head, payload, tail]);
   const res = await apiFetch(`/releases/${release.id}/attach_files`, {
     method: "POST",
-    body: form,
+    headers: {
+      "Content-Type": `multipart/form-data; boundary=${boundary}`,
+      "Content-Length": String(body.length),
+    },
+    body,
+    signal: AbortSignal.timeout(120_000),
   });
   if (!res.ok) {
     console.error(`Uploading ${filename} failed: ${await readError(res)}`);
