@@ -1,8 +1,10 @@
 name: release
 
-# Builds the signed NSIS installer + updater manifest (latest.json) and attaches
-# them to a draft GitHub Release. Publish the draft to make the release visible
-# to the in-app updater - `releases/latest` never serves drafts or prereleases.
+# Builds the signed NSIS installer + updater manifest (latest.json), publishes
+# a GitHub Release immediately (so it becomes `releases/latest` without a manual
+# publish click) and, when the GITEE_TOKEN secret is set, publishes the same
+# signed artifacts to Gitee. A draft GitHub release published by hand is synced
+# by .github/workflows/sync-gitee-release.yml instead.
 #
 # Required repository secrets:
 #   TAURI_SIGNING_PRIVATE_KEY           - content of ~/.tauri/doccraft.key
@@ -91,7 +93,9 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "DocCraft ${{ github.ref_name }}"
           releaseBody: ${{ steps.changelog.outputs.body }}
-          releaseDraft: true
+          # Publish directly: tag pushes produce a regular release that
+          # `releases/latest` serves immediately (no manual publish step).
+          releaseDraft: false
           prerelease: false
 
       # Optional second channel: publish the same signed installer, its .sig and

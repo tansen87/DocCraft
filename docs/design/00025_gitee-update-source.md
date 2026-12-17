@@ -49,7 +49,11 @@ Gitee Release 没有 GitHub 的 `releases/latest/download/latest.json` 静态别
 ### 2.4 Gitee 发布链路
 
 `script/publish-gitee-release.mjs`（tag push 时由 `.github/workflows/release.yml` 在
-tauri-action 之后调用，`GITEE_TOKEN` 来自 GitHub Actions Secret，未配置时跳过）：
+tauri-action 之后调用，`GITEE_TOKEN` 来自 GitHub Actions Secret，未配置时跳过）。
+tag push 现在直接发布 GitHub Release（`releaseDraft: false`），不再需要手动点 Publish；
+若手动发布/补发 GitHub Release，`.github/workflows/sync-gitee-release.yml` 会在
+`release: published` 事件（或 `workflow_dispatch` 指定 tag）下从 GitHub Release 下载
+安装包与签名并同步到 Gitee（脚本 `FETCH_FROM_GITHUB=1` 模式，同样幂等）。
 
 1. 读取构建产物 `DocCraft_<version>_x64-setup.exe` + `.exe.sig`；
 2. 生成 Gitee 指向的 `latest.json`（`version` / `notes` / `pub_date` /

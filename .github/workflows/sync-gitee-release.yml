@@ -1,0 +1,42 @@
+name: sync-gitee-release
+
+# Mirrors a published GitHub release to Gitee. The tag-push release workflow
+# already publishes to Gitee directly; this workflow covers a GitHub release
+# that was published (or re-published) by hand afterwards, and can be run on
+# demand to backfill any tag:
+#   gh workflow run sync-gitee-release.yml -f tag=v0.3.6
+#
+# Requires the repository secret GITEE_TOKEN (skips silently when missing).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to sync (e.g. v0.3.6)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    # Never mirror prereleases.
+    if: github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Sync published release to Gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FETCH_FROM_GITHUB: "1"
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+        run: node script/publish-gitee-release.mjs
