@@ -503,6 +503,10 @@ pub struct AppSettings {
   /// the GitHub release page.
   #[serde(default = "default_true")]
   pub auto_check_update: bool,
+  /// Release channel for update checks / downloads: GitHub (default) or Gitee
+  /// (docs/design/00025).
+  #[serde(default)]
+  pub update_source: UpdateSource,
   /// Version the user asked not to be reminded about. Keeps the header update
   /// dot hidden until an even newer release shows up.
   #[serde(default)]
@@ -568,6 +572,27 @@ pub struct GuidedMergeConfig {
   /// merged into one cell. Columns not listed stay line-by-line.
   #[serde(default)]
   pub merge_columns: Vec<usize>,
+}
+
+/// Which release channel the in-app updater checks (docs/design/00025).
+/// Serialized as `"github"` / `"gitee"`; unknown values fall back to GitHub
+/// so an older/corrupt config can never break settings loading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", try_from = "String")]
+pub enum UpdateSource {
+  #[default]
+  GitHub,
+  Gitee,
+}
+
+impl TryFrom<String> for UpdateSource {
+  type Error = std::convert::Infallible;
+  fn try_from(s: String) -> Result<Self, Self::Error> {
+    Ok(match s.trim().to_ascii_lowercase().as_str() {
+      "gitee" => Self::Gitee,
+      _ => Self::GitHub,
+    })
+  }
 }
 
 /// Local PaddleOCR model tier. Tiny is the fastest with the lowest accuracy,
@@ -950,6 +975,7 @@ impl Default for AppSettings {
       watermark_keywords: Vec::new(),
       write_numeric: false,
       auto_check_update: true,
+      update_source: UpdateSource::default(),
       update_skipped_version: String::new(),
       last_run_version: String::new(),
     }

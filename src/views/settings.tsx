@@ -194,6 +194,7 @@ const DIRTY_LABELS = {
   snipOpacity: "settings.snipResultOpacity",
   tray: "settings.tray",
   autoCheckUpdate: "update.autoCheck",
+  updateSource: "update.source",
 } satisfies Record<string, TranslationKey>;
 
 type DirtyField = keyof typeof DIRTY_LABELS;
@@ -222,7 +223,7 @@ const SECTION_FIELDS: Partial<Record<SettingsSection, DirtyField[]>> = {
   excel: ["excelTablesOnly", "stripMdSyntax", "writeNumeric"],
   threads: ["maxConcurrent", "localOcrThreads"],
   appearance: ["glassBlur", "mainOpacity", "snipOpacity", "tray"],
-  update: ["autoCheckUpdate"],
+  update: ["autoCheckUpdate", "updateSource"],
 };
 
 /** How many changed-field labels the save tooltip lists before eliding. */
@@ -290,6 +291,9 @@ export function SettingsView() {
   const [mainWindowOpacity, setMainWindowOpacity] = useState(100);
   const [glassBlurEnabled, setGlassBlurEnabled] = useState(false);
   const [autoCheckUpdate, setAutoCheckUpdate] = useState(true);
+  const [updateSource, setUpdateSource] = useState<"github" | "gitee">(
+    "github",
+  );
   /**
    * Backend-owned update fields. They are echoed back on save (the payload
    * replaces the whole settings struct) but only the backend changes them.
@@ -355,6 +359,7 @@ export function SettingsView() {
         setMainWindowOpacity(settings.mainWindowOpacity ?? 100);
         setGlassBlurEnabled(settings.glassBlurEnabled ?? false);
         setAutoCheckUpdate(settings.autoCheckUpdate ?? true);
+        setUpdateSource(settings.updateSource === "gitee" ? "gitee" : "github");
         setUpdateExtras({
           skippedVersion: settings.updateSkippedVersion ?? "",
           lastRunVersion: settings.lastRunVersion ?? "",
@@ -438,6 +443,7 @@ export function SettingsView() {
       mainWindowOpacity,
       glassBlurEnabled,
       autoCheckUpdate,
+      updateSource,
       updateSkippedVersion: updateExtras.skippedVersion,
       lastRunVersion: updateExtras.lastRunVersion,
     };
@@ -1059,6 +1065,11 @@ export function SettingsView() {
                   onAutoCheckChange={(v) => {
                     setAutoCheckUpdate(v);
                     markDirty("autoCheckUpdate");
+                  }}
+                  source={updateSource}
+                  onSourceChange={(v) => {
+                    setUpdateSource(v);
+                    markDirty("updateSource");
                   }}
                   skippedVersion={updateExtras.skippedVersion}
                   onSkippedCleared={() =>
@@ -2129,12 +2140,16 @@ function TraySettingsPanel({
 function UpdateSettingsPanel({
   autoCheck,
   onAutoCheckChange,
+  source,
+  onSourceChange,
   skippedVersion,
   onSkippedCleared,
   disabled,
 }: {
   autoCheck: boolean;
   onAutoCheckChange: (v: boolean) => void;
+  source: "github" | "gitee";
+  onSourceChange: (v: "github" | "gitee") => void;
   skippedVersion: string;
   onSkippedCleared: () => void;
   disabled?: boolean;
@@ -2181,6 +2196,25 @@ function UpdateSettingsPanel({
         <span className="text-sm tabular-nums text-muted-foreground">
           {currentVersion ? `v${currentVersion}` : "-"}
         </span>
+      </SettingRow>
+
+      <SettingRow
+        label={t("update.source")}
+        description={t("update.sourceDesc")}
+      >
+        <Select
+          value={source}
+          onValueChange={(v) => onSourceChange(v as "github" | "gitee")}
+          disabled={disabled}
+        >
+          <SelectTrigger className="w-48">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="github">{t("update.sourceGithub")}</SelectItem>
+            <SelectItem value="gitee">{t("update.sourceGitee")}</SelectItem>
+          </SelectContent>
+        </Select>
       </SettingRow>
 
       <SettingRow

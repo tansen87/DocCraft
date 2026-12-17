@@ -24,9 +24,15 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::core::settings;
+use crate::models::UpdateSource;
 
-/// Release page opened by the dialog's manual-download fallback (GitHub only).
+/// Release page opened by the dialog's manual-download fallback (GitHub).
 pub const RELEASE_PAGE_URL: &str = "https://github.com/tansen87/DocCraft/releases/latest";
+/// Gitee release page used when the selected update source is Gitee.
+const GITEE_RELEASE_PAGE_URL: &str = "https://gitee.com/tansen87/DocCraft/releases/latest";
+/// Gitee API: newest published release (assets include latest.json).
+const GITEE_LATEST_API: &str =
+  "https://gitee.com/api/v5/repos/tansen87/DocCraft/releases/latest";
 
 /// Cap on the manifest / download requests (the plugin sets no default).
 const HTTP_TIMEOUT_SECS: u64 = 10;
@@ -89,20 +95,45 @@ pub struct UpdateSnapshot {
 }
 
 impl UpdateSnapshot {
-  fn new(current_version: String, phase: &str, auto_install: bool) -> Self {
+  fn new(
+    current_version: String,
+    phase: &str,
+    auto_install: bool,
+    source: UpdateSource,
+  ) -> Self {
     Self {
       phase: phase.to_string(),
       current_version,
       version: None,
       date: None,
       notes: None,
-      release_url: RELEASE_PAGE_URL.to_string(),
+      release_url: release_page_url(source).to_string(),
       error: None,
       error_kind: None,
       downloaded_bytes: 0,
       total_bytes: None,
       auto_install,
     }
+  }
+}
+
+fn release_page_url(source: UpdateSource) -> &'static str {
+  match source {
+    UpdateSource::GitHub => RELEASE_PAGE_URL,
+    UpdateSource::Gitee => GITEE_RELEASE_PAGE_URL,
+  }
+}
+
+fn update_source(app: &AppHandle) -> UpdateSource {
+  settings::get_app_settings(app)
+    .map(|s| s.update_source)
+    .unwrap_or_default()
+}
+
+fn endpoint_label(source: UpdateSource) -> &'static str {
+  match source {
+    UpdateSource::GitHub => ENDPOINT,
+    UpdateSource::Gitee => GITEE_LATEST_API,
   }
 }
 
@@ -179,8 +210,32 @@ pub fn snapshot(app: &AppHandle) -> UpdateSnapshot {
   let state = app.state::<UpdateState>();
   let guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
   guard.snapshot.clone().unwrap_or_else(|| {
-    UpdateSnapshot::new(current_version(app), PHASE_IDLE, install_dir_writable())
+    UpdateSnapshot::new(
+      current_version(app),
+      PHASE_IDLE,
+      install_dir_writable(),
+      update_source(app),
+    )
   })
+}
+
+/// Forget the cached check result after the user switches update source, so
+/// the next (automatic) check queries the newly selected channel.
+pub fn reset_for_source(app: &AppHandle) {
+  {
+    let state = app.state::<UpdateState>();
+    let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    guard.snapshot = None;
+    guard.checked = false;
+    guard.update = None;
+  }
+  let snap = UpdateSnapshot::new(
+    current_version(app),
+    PHASE_IDLE,
+    install_dir_writable(),
+    update_source(app),
+  );
+  store(app, snap);
 }
 
 fn store(app: &AppHandle, snapshot: UpdateSnapshot) -> UpdateSnapshot {
@@ -217,21 +272,118 @@ pub async fn startup_check(app: AppHandle) {
   let _ = check(&app, false).await;
 }
 
-/// Ask the configured endpoint (the GitHub release manifest `latest.json`) for
-/// an update. The plugin compares versions and returns `None` when current.
+/// Failure of an update fetch: either the updater plugin's error (GitHub, or
+/// the Gitee manifest fetched through the plugin) or our own Gitee API error.
+enum FetchError {
+  Plugin(tauri_plugin_updater::Error),
+  Gitee { message: String, kind: Option<String> },
+}
+
+impl From<tauri_plugin_updater::Error> for FetchError {
+  fn from(error: tauri_plugin_updater::Error) -> Self {
+    Self::Plugin(error)
+  }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GiteeRelease {
+  #[serde(default)]
+  assets: Vec<GiteeAsset>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GiteeAsset {
+  #[serde(default)]
+  name: String,
+  #[serde(default)]
+  browser_download_url: String,
+}
+
+/// Resolve the updater manifest (`latest.json`) attached to the newest Gitee
+/// release. Gitee has no `releases/latest/download` alias, so the release is
+/// looked up through the public API first and its latest.json asset URL is
+/// handed to the plugin, which then handles version comparison and the
+/// minisign-verified download exactly like the GitHub source.
+async fn gitee_manifest_url() -> Result<tauri::Url, FetchError> {
+  let network_error = |message: String| FetchError::Gitee {
+    message,
+    kind: Some(KIND_NETWORK.to_string()),
+  };
+  let client = reqwest::Client::builder()
+    .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+    .user_agent("DocCraft-Updater")
+    .build()
+    .map_err(|e| network_error(format!("Gitee update check failed: {e}")))?;
+  let response = client
+    .get(GITEE_LATEST_API)
+    .header("Accept", "application/json")
+    .send()
+    .await
+    .map_err(|e| network_error(format!("Gitee update check failed: {e}")))?;
+  let status = response.status();
+  if status.as_u16() == 404 {
+    return Err(FetchError::Gitee {
+      message: format!("No published release was found at {GITEE_LATEST_API}."),
+      kind: Some(KIND_NO_MANIFEST.to_string()),
+    });
+  }
+  if !status.is_success() {
+    return Err(network_error(format!(
+      "Gitee API returned HTTP {status} while checking for updates."
+    )));
+  }
+  let release: GiteeRelease = response
+    .json()
+    .await
+    .map_err(|e| network_error(format!("Gitee release response was invalid: {e}")))?;
+  let manifest_url = release
+    .assets
+    .iter()
+    .find(|asset| asset.name.eq_ignore_ascii_case("latest.json"))
+    .map(|asset| asset.browser_download_url.as_str())
+    .filter(|url| !url.is_empty());
+  let Some(url) = manifest_url else {
+    return Err(FetchError::Gitee {
+      message: format!(
+        "The newest Gitee release carries no latest.json asset ({GITEE_LATEST_API})."
+      ),
+      kind: Some(KIND_NO_MANIFEST.to_string()),
+    });
+  };
+  tauri::Url::parse(url).map_err(|e| FetchError::Gitee {
+    message: format!("Invalid Gitee manifest URL: {e}"),
+    kind: Some(KIND_NO_MANIFEST.to_string()),
+  })
+}
+
+/// Ask the selected update source for an update. GitHub uses the configured
+/// release manifest endpoint; Gitee resolves its newest release's latest.json
+/// asset and passes that URL to the plugin. The plugin compares versions and
+/// returns `None` when current.
 async fn fetch_update(
   app: &AppHandle,
-) -> Result<Option<Update>, tauri_plugin_updater::Error> {
-  let updater = app
+  source: UpdateSource,
+) -> Result<Option<Update>, FetchError> {
+  let builder = app
     .updater_builder()
-    .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
-    .build()?;
-  updater.check().await
+    .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS));
+  let builder = match source {
+    UpdateSource::GitHub => builder,
+    UpdateSource::Gitee => {
+      let manifest_url = gitee_manifest_url().await?;
+      builder.endpoints(vec![manifest_url])?
+    }
+  };
+  let updater = builder.build()?;
+  updater.check().await.map_err(FetchError::from)
 }
 
 /// Translate an updater failure into a message plus an optional kind the UI
 /// can localise (docs/design/00021 §3.4).
-fn describe_error(error: &tauri_plugin_updater::Error) -> (String, Option<String>) {
+fn describe_error(
+  error: &tauri_plugin_updater::Error,
+  endpoint: &str,
+) -> (String, Option<String>) {
   use tauri_plugin_updater::Error as UpdaterError;
   match error {
     // The endpoint answered, but with no usable manifest: nothing published
@@ -239,7 +391,7 @@ fn describe_error(error: &tauri_plugin_updater::Error) -> (String, Option<String
     // never serves those, so the URL 404s.
     UpdaterError::ReleaseNotFound => (
       format!(
-        "No updater manifest was found at {ENDPOINT} - the newest published \
+        "No updater manifest was found at {endpoint} - the newest published \
          release must ship a latest.json asset (drafts and prereleases are not \
          served by releases/latest)."
       ),
@@ -250,6 +402,13 @@ fn describe_error(error: &tauri_plugin_updater::Error) -> (String, Option<String
       Some(KIND_NETWORK.to_string()),
     ),
     other => (other.to_string(), None),
+  }
+}
+
+fn describe_fetch_error(error: FetchError, source: UpdateSource) -> (String, Option<String>) {
+  match error {
+    FetchError::Plugin(e) => describe_error(&e, endpoint_label(source)),
+    FetchError::Gitee { message, kind } => (message, kind),
   }
 }
 
@@ -276,19 +435,25 @@ pub async fn check(app: &AppHandle, force: bool) -> UpdateSnapshot {
         return cached;
       }
       drop(guard);
-      return UpdateSnapshot::new(current_version(app), PHASE_IDLE, install_dir_writable());
+      return UpdateSnapshot::new(
+        current_version(app),
+        PHASE_IDLE,
+        install_dir_writable(),
+        update_source(app),
+      );
     }
     guard.in_flight = true;
     guard.checked = true;
   }
 
+  let source = update_source(app);
   let auto_install = install_dir_writable();
   store(
     app,
-    UpdateSnapshot::new(current_version(app), PHASE_CHECKING, auto_install),
+    UpdateSnapshot::new(current_version(app), PHASE_CHECKING, auto_install, source),
   );
 
-  let result = fetch_update(app).await;
+  let result = fetch_update(app, source).await;
 
   {
     let state = app.state::<UpdateState>();
@@ -321,7 +486,7 @@ pub async fn check(app: &AppHandle, force: bool) -> UpdateSnapshot {
           version: Some(update.version.clone()),
           date: update.date.map(|d| d.date().to_string()),
           notes: update.body.clone(),
-          release_url: RELEASE_PAGE_URL.to_string(),
+          release_url: release_page_url(source).to_string(),
           error: None,
           error_kind: None,
           downloaded_bytes: 0,
@@ -331,10 +496,13 @@ pub async fn check(app: &AppHandle, force: bool) -> UpdateSnapshot {
       )
     }
     // No published release yet, or already up to date: nothing to report.
-    Ok(None) => store(app, UpdateSnapshot::new(current, PHASE_IDLE, auto_install)),
+    Ok(None) => store(
+      app,
+      UpdateSnapshot::new(current, PHASE_IDLE, auto_install, source),
+    ),
     Err(e) => {
-      let (message, kind) = describe_error(&e);
-      let mut snapshot = UpdateSnapshot::new(current, PHASE_ERROR, auto_install);
+      let (message, kind) = describe_fetch_error(e, source);
+      let mut snapshot = UpdateSnapshot::new(current, PHASE_ERROR, auto_install, source);
       snapshot.error = Some(message);
       snapshot.error_kind = kind;
       store(app, snapshot)

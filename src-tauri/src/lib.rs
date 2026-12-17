@@ -273,6 +273,15 @@ fn apply_app_settings(app: &tauri::AppHandle, settings: AppSettings) -> Result<(
   if settings_now.enable_tray != before.enable_tray {
     update_tray(app, settings_now.enable_tray);
   }
+  // Switching the update source invalidates the cached release check and
+  // re-queries the newly selected channel in the background (docs/design/00025).
+  if settings_now.update_source != before.update_source {
+    core::update::reset_for_source(app);
+    let check_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+      let _ = core::update::check(&check_app, true).await;
+    });
+  }
   // Inference-parameter changes (model tier / OCR threads)
   // invalidate the resident engines so the next use rebuilds them with the new
   // settings.

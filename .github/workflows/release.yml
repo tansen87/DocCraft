@@ -7,8 +7,12 @@ name: release
 # Required repository secrets:
 #   TAURI_SIGNING_PRIVATE_KEY           - content of ~/.tauri/doccraft.key
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  - only if the key has a password
+#   GITEE_TOKEN                         - optional: Gitee personal access token;
+#                                         when set, the same signed artifacts +
+#                                         latest.json are published to Gitee
+#                                         (https://gitee.com/tansen87/DocCraft)
 #
-# See docs/design/00021_auto-download-install.md.
+# See docs/design/00021_auto-download-install.md and 00025.
 
 on:
   push:
@@ -89,3 +93,16 @@ jobs:
           releaseBody: ${{ steps.changelog.outputs.body }}
           releaseDraft: true
           prerelease: false
+
+      # Optional second channel: publish the same signed installer, its .sig and
+      # a Gitee-pointed latest.json as a Gitee release (00025). The token comes
+      # from the GITEE_TOKEN secret and is never written into the repository.
+      - name: Publish to Gitee
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_BODY: ${{ steps.changelog.outputs.body }}
+        run: node script/publish-gitee-release.mjs

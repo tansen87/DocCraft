@@ -233,7 +233,15 @@ and Simplified Chinese - switchable at runtime.
   sync, engine-cache release).
 - **Update check & one-click update** - `core/update.rs` drives the official
   **`tauri-plugin-updater`** from Rust (no `updater:*` capability is granted to
-  the webview). It checks the GitHub release manifest
+  the webview). The **update source** setting selects GitHub (default) or
+  Gitee (`gitee.com/tansen87/DocCraft`): GitHub reads
+  `releases/latest/download/latest.json`, Gitee resolves the newest release's
+  `latest.json` asset through the Gitee API and hands that URL to the same
+  plugin (same version compare + minisign verification). Release workflow also
+  publishes signed artifacts to Gitee via `script/publish-gitee-release.mjs`
+  (token from `GITEE_TOKEN` secret), see
+  [design/00025_gitee-update-source.md](./design/00025_gitee-update-source.md).
+  It checks the GitHub release manifest
   (`releases/latest/download/latest.json`) **once per session, ~3s after
   startup**, off the render path, and pushes snapshots over `update://state`;
   a small **green dot** on the header check button marks an available update.
@@ -657,6 +665,8 @@ cargo check --manifest-path src-tauri/Cargo.toml
   - `autoCheckUpdate` (default `true` - run the release check once per session,
     ~3s after startup, off the render path; the check only reports - the new
     installer is downloaded from GitHub by hand)
+  - `updateSource` (default `"github"` - update release channel: `"github"` or
+    `"gitee"`; see [design/00025_gitee-update-source.md](./design/00025_gitee-update-source.md))
   - `updateSkippedVersion` (default `""` - version the user asked not to be
     reminded about; the header dot stays hidden until something newer appears)
   - `lastRunVersion` (default `""` - internal bookkeeping: version recorded on

@@ -197,6 +197,8 @@ export interface AppSettings {
    * downloaded and installed by hand from the GitHub release page.
    */
   autoCheckUpdate?: boolean;
+  /** Release channel for update checks / downloads: "github" (default) or "gitee". */
+  updateSource?: "github" | "gitee";
   /** Version the user asked not to be reminded about. */
   updateSkippedVersion?: string;
   /** Version recorded on the previous run (internal: drives the "updated to" toast). */
