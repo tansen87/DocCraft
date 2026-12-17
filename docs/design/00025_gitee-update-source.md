@@ -68,9 +68,15 @@ tag push 现在直接发布 GitHub Release（`releaseDraft: false`），不再�
 
 ## 3. 已完成的发布
 
-已把 `v0.3.5` 的 GitHub 正式产物（安装包、签名、更新日志）发布为 Gitee Release v0.3.5，
-上传了 `DocCraft_0.3.5_x64-setup.exe`、`.exe.sig` 与指向 Gitee 的 `latest.json`，
-并验证 Gitee API `releases/latest` 与 `latest.json` 可正常访问。
+已把 `v0.3.5`、`v0.3.6` 的 GitHub 正式产物（安装包、签名、更新日志）发布为 Gitee Release，
+上传了安装包、`.exe.sig` 与指向 Gitee 的 `latest.json`，并验证 Gitee API `releases/latest`、
+`latest.json` 与安装包下载地址可正常访问。
+
+> 注意：GitHub-hosted runner 访问 Gitee Release API 正常（创建 release 成功），但上传
+> 7MB 附件 `attach_files` 会在 2–5 分钟后超时（同一脚本在本机网络几秒完成）。因此 CI 中的
+> Gitee 步骤标记为 `continue-on-error`，若未能自动上传，可在发布后于本机执行：
+> `FETCH_FROM_GITHUB=1 TAG=vX.Y.Z GITEE_TOKEN=<token> node script/publish-gitee-release.mjs`
+> （或用 `BUNDLE_DIR=<构建产物目录> TAG=... VERSION=...` 走本地构建产物模式）。
 
 ---
 

@@ -34,6 +34,11 @@ jobs:
           node-version: 20
 
       - name: Sync published release to Gitee
+        # GitHub-hosted runners can reach Gitee's release API but uploading the
+        # installer attachment times out from them; keep the job green so the
+        # GitHub release flow is not marked failed. Local fallback:
+        #   FETCH_FROM_GITHUB=1 TAG=vX.Y.Z GITEE_TOKEN=... node script/publish-gitee-release.mjs
+        continue-on-error: true
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
