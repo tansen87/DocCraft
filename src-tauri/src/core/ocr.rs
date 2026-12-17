@@ -10,7 +10,8 @@ use uuid::Uuid;
 
 use crate::core::page_marker::page_marker;
 use crate::core::settings;
-use crate::core::{extract_cache, grid_rebuild, grid_rebuild::LineMeta, layout, paragraph};
+use crate::core::{extract_cache, grid_rebuild, grid_rebuild::LineMeta, layout, paragraph, watermark};
+use crate::core::watermark::WatermarkOptions;
 use crate::models::{
   ConvertResult, DetectResult, ExcludeRegions, HybridSessionInfo, LayoutDto, LayoutMode,
   OcrImageResult, OcrMode, OcrModelSize, OcrVendor, PdfTypeDto,
@@ -19,15 +20,23 @@ use crate::models::{
 /// Prompt sent to the vision model for every OCR page.
 const OCR_PROMPT: &str = "你是一个专业的OCR引擎.请完整识别这张PDF页面图片中的内容,并转换为规范的Markdown输出: 保留标题层级(#、##)、段落、列表、表格(使用GFM表格语法)等结构.同一自然段内的换行请合并为一行,不要还原页面上的视觉折行,仅在段落、标题、列表项、表格行之间保留换行.只输出识别后的Markdown内容,不要使用任何代码块或代码围栏包裹,不要添加任何解释或前言.";
 
+/// Extra instruction appended to the built-in OCR prompt while watermark
+/// filtering is enabled (docs/design/00023). Custom user prompts are never
+/// modified.
+const WATERMARK_PROMPT_HINT: &str = "页面中若出现水印文字（例如半透明、斜向、重复平铺的文字），请忽略它们，不要把水印内容输出到结果中。";
+
 /// Resolve the effective AI document-OCR prompt: the user's custom prompt
-/// from settings when non-empty, otherwise the built-in [`OCR_PROMPT`].
+/// from settings when non-empty, otherwise the built-in [`OCR_PROMPT`] (plus
+/// the watermark hint while `strip_watermark` is on).
 pub fn effective_ai_ocr_prompt(app: &AppHandle) -> Result<String, String> {
-  let custom = settings::get_app_settings(app)?
-    .ai_ocr_prompt
-    .trim()
-    .to_string();
+  let settings = settings::get_app_settings(app)?;
+  let custom = settings.ai_ocr_prompt.trim().to_string();
   Ok(if custom.is_empty() {
-    OCR_PROMPT.to_string()
+    if settings.strip_watermark {
+      format!("{OCR_PROMPT}{WATERMARK_PROMPT_HINT}")
+    } else {
+      OCR_PROMPT.to_string()
+    }
   } else {
     custom
   })
@@ -768,6 +777,9 @@ pub struct HybridSession {
   pub start: Instant,
   /// The OCR mode chosen by the user for this session.
   pub ocr_mode: OcrMode,
+  /// Watermark strings detected on the text-layer pages (docs/design/00023),
+  /// used to strip the same text from OCR-page results at finish.
+  pub watermark_texts: Vec<String>,
 }
 
 /// Managed store of live hybrid sessions keyed by a generated session id.
@@ -830,6 +842,8 @@ pub fn start_session(
   let app_settings = settings::get_app_settings(app)?;
   let ocr_mode = app_settings.ocr_mode;
   let paragraph_mode = app_settings.paragraph_mode;
+  let strip_watermark = app_settings.strip_watermark;
+  let watermark_keywords = app_settings.watermark_keywords.clone();
   let mut resolved: Option<(String, String, String)> = None;
 
   // Force modes: add every page in the target range to the OCR set.
@@ -867,32 +881,39 @@ pub fn start_session(
   ocr_set.sort_unstable();
   ocr_set.dedup();
 
-  // Exclusions are applied last: the routing above is decided from the
-  // unfiltered extraction, so a page emptied by an exclusion is not mistaken
-  // for an image-only page that needs OCR. OCR pages keep their markdown -
-  // their content comes from the page image, where the frontend has already
-  // masked the excluded rects.
+  // Watermark scan + exclusions are applied last: the routing above is decided
+  // from the unfiltered extraction, so a page emptied by a filter is not
+  // mistaken for an image-only page that needs OCR. OCR pages keep their
+  // markdown - their content comes from the page image.
+  let watermark_scan = watermark::scan(
+    &ext.items,
+    &WatermarkOptions {
+      enabled: strip_watermark,
+      keywords: watermark_keywords,
+    },
+  );
+  let has_exclusions = exclusions.is_some_and(|spec| !spec.pages.is_empty());
   let (page_markdowns, line_meta): (Vec<String>, Vec<Vec<grid_rebuild::LineMeta>>) =
-    match exclusions {
-      Some(spec) if !spec.pages.is_empty() => {
-        let texts = grid_rebuild::rebuild_pages_excluding(
-          page_markdowns,
-          &ext.line_meta,
-          &ext.items,
-          &ext.pages_with_tables,
-          &ext.needs_ocr_flags,
-          spec,
-          &text_separator,
-        );
-        (
-          texts.iter().map(|t| t.markdown.clone()).collect(),
-          texts
-            .iter()
-            .map(|t| t.line_meta.clone().unwrap_or_default())
-            .collect(),
-        )
-      }
-      _ => (page_markdowns.clone(), ext.line_meta.clone()),
+    if has_exclusions || !watermark_scan.is_empty() {
+      let texts = grid_rebuild::rebuild_pages_filtered(
+        page_markdowns,
+        &ext.line_meta,
+        &ext.items,
+        &ext.pages_with_tables,
+        &ext.needs_ocr_flags,
+        exclusions,
+        &watermark_scan,
+        &text_separator,
+      );
+      (
+        texts.iter().map(|t| t.markdown.clone()).collect(),
+        texts
+          .iter()
+          .map(|t| t.line_meta.clone().unwrap_or_default())
+          .collect(),
+      )
+    } else {
+      (page_markdowns.clone(), ext.line_meta.clone())
     };
   // Paragraph policy: a pure post-process on the per-page markdowns (the
   // extraction cache stays in the canonical line-per-visual-line form).
@@ -954,6 +975,7 @@ pub fn start_session(
     skip_reason,
     start,
     ocr_mode,
+    watermark_texts: watermark_scan.texts.clone(),
   };
 
   let mut map = store.lock();
@@ -1195,6 +1217,11 @@ pub fn finish_session(store: &HybridStore, session_id: &str) -> Result<ConvertRe
         )
       } else {
         match session.ocr_results.get(&page_1) {
+          // OCR pages only have text: strip any watermark strings learned from
+          // the document's text layer (docs/design/00023).
+          Some(m) if !session.watermark_texts.is_empty() => {
+            watermark::strip_markdown(m, &session.watermark_texts)
+          }
           Some(m) => m.clone(),
           None => session
             .pages

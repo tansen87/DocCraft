@@ -176,6 +176,16 @@ export interface AppSettings {
    *  from cells when writing Excel (default false). */
   stripMdSyntax?: boolean;
   /**
+   * Filter text watermarks (diagonal / tiled / pale oversized text) out of
+   * PDF output (docs/design/00023). Default false.
+   */
+  stripWatermark?: boolean;
+  /**
+   * Custom watermark keywords (case-insensitive substring match against the
+   * whitespace-stripped text). A hit is always removed. Default [].
+   */
+  watermarkKeywords?: string[];
+  /**
    * Write plain integers / decimals / percentages as numeric cells so they
    * sort and sum. When false every cell is a text string; leading-zero and
    * culturally formatted values always stay text (default false).

@@ -2,7 +2,8 @@ use std::time::Instant;
 
 use pdf_inspector::PdfError;
 
-use crate::core::{extract_cache, grid_rebuild, paragraph};
+use crate::core::{extract_cache, grid_rebuild, paragraph, watermark};
+use crate::core::watermark::WatermarkOptions;
 use crate::models::{ConvertResult, DetectResult, ExcludeRegions, ParagraphMode};
 
 /// Detect-only path: classification + per-page OCR routing signals.
@@ -56,6 +57,8 @@ pub fn convert_pdf(
   exclusions: Option<&ExcludeRegions>,
   text_separator: &str,
   paragraph_mode: ParagraphMode,
+  strip_watermark: bool,
+  watermark_keywords: &[String],
 ) -> Result<ConvertResult, PdfError> {
   let start = Instant::now();
 
@@ -80,29 +83,40 @@ pub fn convert_pdf(
   // skipped - record them so the UI can surface them in the status bar.
   let skipped_pages = info.pages_needing_ocr.clone();
 
-  // Exclusions are applied last: the OCR routing above is decided from the
-  // unfiltered extraction, so a page emptied by an exclusion is not mistaken
-  // for an image-only page that needs OCR.
-  let (page_markdowns, line_meta) = match exclusions {
-    Some(spec) if !spec.pages.is_empty() => {
-      let texts = grid_rebuild::rebuild_pages_excluding(
-        &ext.page_markdowns,
-        &ext.line_meta,
-        &ext.items,
-        &ext.pages_with_tables,
-        &ext.needs_ocr_flags,
-        spec,
-        text_separator,
-      );
-      (
-        texts.iter().map(|t| t.markdown.clone()).collect::<Vec<_>>(),
-        texts
-          .iter()
-          .map(|t| t.line_meta.clone().unwrap_or_default())
-          .collect::<Vec<_>>(),
-      )
-    }
-    _ => (ext.page_markdowns.clone(), ext.line_meta.clone()),
+  // Watermark scan runs on the unfiltered cached items (docs/design/00023);
+  // the cache itself is never mutated.
+  let watermark_scan = watermark::scan(
+    &ext.items,
+    &WatermarkOptions {
+      enabled: strip_watermark,
+      keywords: watermark_keywords.to_vec(),
+    },
+  );
+  let has_exclusions = exclusions.is_some_and(|spec| !spec.pages.is_empty());
+
+  // Exclusions / watermark filtering are applied last: the OCR routing above is
+  // decided from the unfiltered extraction, so a page emptied by a filter is
+  // not mistaken for an image-only page that needs OCR.
+  let (page_markdowns, line_meta) = if has_exclusions || !watermark_scan.is_empty() {
+    let texts = grid_rebuild::rebuild_pages_filtered(
+      &ext.page_markdowns,
+      &ext.line_meta,
+      &ext.items,
+      &ext.pages_with_tables,
+      &ext.needs_ocr_flags,
+      exclusions,
+      &watermark_scan,
+      text_separator,
+    );
+    (
+      texts.iter().map(|t| t.markdown.clone()).collect::<Vec<_>>(),
+      texts
+        .iter()
+        .map(|t| t.line_meta.clone().unwrap_or_default())
+        .collect::<Vec<_>>(),
+    )
+  } else {
+    (ext.page_markdowns.clone(), ext.line_meta.clone())
   };
   // Paragraph policy: a pure post-process on the per-page markdowns.
   let page_markdowns = paragraph::apply(

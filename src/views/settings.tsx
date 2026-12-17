@@ -181,6 +181,8 @@ const DIRTY_LABELS = {
   snipAutoCopy: "settings.snipAutoCopy",
   paragraphMode: "settings.paragraphMode",
   textSeparator: "settings.textSeparator",
+  stripWatermark: "settings.stripWatermark",
+  watermarkKeywords: "settings.watermarkKeywords",
   cacheExtracted: "settings.cacheExtracted",
   excelTablesOnly: "settings.excelTablesOnly",
   stripMdSyntax: "settings.stripMdSyntax",
@@ -215,7 +217,7 @@ const SECTION_FIELDS: Partial<Record<SettingsSection, DirtyField[]>> = {
     "drawPrompt",
   ],
   snip: ["hotkey", "snipPopup", "snipAutoCopy"],
-  textSep: ["paragraphMode", "textSeparator"],
+  textSep: ["paragraphMode", "textSeparator", "stripWatermark", "watermarkKeywords"],
   draw: ["cacheExtracted"],
   excel: ["excelTablesOnly", "stripMdSyntax", "writeNumeric"],
   threads: ["maxConcurrent", "localOcrThreads"],
@@ -277,6 +279,8 @@ export function SettingsView() {
   const [writeNumeric, setWriteNumeric] = useState(false);
   const [textSeparator, setTextSeparator] = useState(" ");
   const [paragraphMode, setParagraphMode] = useState<ParagraphMode>("guided");
+  const [stripWatermark, setStripWatermark] = useState(false);
+  const [watermarkKeywords, setWatermarkKeywords] = useState("");
   const [aiOcrPrompt, setAiOcrPrompt] = useState("");
   const [drawTablePrompt, setDrawTablePrompt] = useState("");
   const [enableTray, setEnableTray] = useState(true);
@@ -333,6 +337,8 @@ export function SettingsView() {
         setStripMdSyntax(settings.stripMdSyntax ?? false);
         setWriteNumeric(settings.writeNumeric ?? false);
         setTextSeparator(settings.textSeparator);
+        setStripWatermark(settings.stripWatermark ?? false);
+        setWatermarkKeywords((settings.watermarkKeywords ?? []).join("\n"));
         setParagraphMode(
           settings.paragraphMode === "smart" ||
             settings.paragraphMode === "none" ||
@@ -422,6 +428,8 @@ export function SettingsView() {
       writeNumeric,
       textSeparator,
       paragraphMode,
+      stripWatermark,
+      watermarkKeywords: parseWatermarkKeywords(watermarkKeywords),
       aiOcrPrompt,
       drawTablePrompt,
       snipResultPopup,
@@ -892,6 +900,19 @@ export function SettingsView() {
                   onChange={(v) => {
                     setTextSeparator(v);
                     markDirty("textSeparator");
+                  }}
+                  disabled={loading}
+                />
+                <WatermarkSettingsPanel
+                  enabled={stripWatermark}
+                  onEnabledChange={(v) => {
+                    setStripWatermark(v);
+                    markDirty("stripWatermark");
+                  }}
+                  keywords={watermarkKeywords}
+                  onKeywordsChange={(v) => {
+                    setWatermarkKeywords(v);
+                    markDirty("watermarkKeywords");
                   }}
                   disabled={loading}
                 />
@@ -2011,6 +2032,63 @@ function TextSepSettingsPanel({
             ))}
           </SelectContent>
         </Select>
+      </SettingRow>
+    </Panel>
+  );
+}
+
+/** Parse the watermark keyword textarea: one per line or comma separated. */
+function parseWatermarkKeywords(text: string): string[] {
+  return text
+    .split(/[\n,，]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+/**
+ * Watermark filtering settings (docs/design/00023): a toggle plus an optional
+ * keyword list for watermarks the automatic rules deliberately leave alone
+ * (e.g. a single horizontal watermark that looks like a heading).
+ */
+function WatermarkSettingsPanel({
+  enabled,
+  onEnabledChange,
+  keywords,
+  onKeywordsChange,
+  disabled,
+}: {
+  enabled: boolean;
+  onEnabledChange: (v: boolean) => void;
+  keywords: string;
+  onKeywordsChange: (v: string) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useI18n();
+
+  return (
+    <Panel className="border-t border-border/60">
+      <SettingRow
+        label={t("settings.stripWatermark")}
+        description={t("settings.stripWatermarkDesc")}
+      >
+        <Switch
+          checked={enabled}
+          onCheckedChange={onEnabledChange}
+          disabled={disabled}
+        />
+      </SettingRow>
+      <SettingRow
+        label={t("settings.watermarkKeywords")}
+        description={t("settings.watermarkKeywordsDesc")}
+      >
+        <Textarea
+          value={keywords}
+          onChange={(e) => onKeywordsChange(e.target.value)}
+          placeholder={t("settings.watermarkKeywordsPlaceholder")}
+          disabled={disabled || !enabled}
+          rows={2}
+          className="min-h-0 w-64 resize-none text-[12.5px]"
+        />
       </SettingRow>
     </Panel>
   );

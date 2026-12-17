@@ -10,6 +10,7 @@ use crate::core::ocr::{LocalOcrEngine, OcrRecognition, RemoteOcrProvider};
 use crate::core::page_marker::page_marker;
 use crate::core::paragraph;
 use crate::core::region_exclude;
+use crate::core::watermark::{self, WatermarkOptions};
 use crate::models::{
   DrawTableRegion, DrawTableRequest, DrawTableResult, MdTable, PageDrawTable, PageImagePayload,
   ParagraphMode, RegionRect, TableRegionInfo,
@@ -951,6 +952,7 @@ pub fn extract_tables_from_draw_lines(
   ocr_engines: Option<&DrawOcrEngines>,
   text_separator: &str,
   paragraph_mode: ParagraphMode,
+  watermark_opts: &WatermarkOptions,
 ) -> Result<DrawTableResult, String> {
   let start = Instant::now();
 
@@ -1022,6 +1024,28 @@ pub fn extract_tables_from_draw_lines(
     extract_cache::cached_extraction(path, true, text_separator)
       .map(|ext| ext.items)
       .map_err(|e| e.to_string())?
+  };
+
+  // Drop watermark items before columns are cut (docs/design/00023). Repetition
+  // statistics need the full document: when the page filter above decoded only
+  // a subset and the full extraction is cached, scan/filter the cached items
+  // and keep the requested pages.
+  let items = if watermark_opts.enabled {
+    match (page_filter.as_ref(), extract_cache::peek_items(path)) {
+      (Some(pages), Some(all)) => {
+        let scan = watermark::scan(&all, watermark_opts);
+        watermark::filter_items(&all, &scan)
+          .into_iter()
+          .filter(|it| pages.contains(&it.page))
+          .collect()
+      }
+      _ => {
+        let scan = watermark::scan(&items, watermark_opts);
+        watermark::filter_items(&items, &scan)
+      }
+    }
+  } else {
+    items
   };
 
   let effective_pages: Vec<PageDrawTable> =
@@ -1329,6 +1353,7 @@ pub fn extract_tables_and_merge(
   ocr_engines: Option<&DrawOcrEngines>,
   text_separator: &str,
   paragraph_mode: ParagraphMode,
+  watermark_opts: &WatermarkOptions,
 ) -> Result<String, String> {
   let result = extract_tables_from_draw_lines(
     path,
@@ -1337,6 +1362,7 @@ pub fn extract_tables_and_merge(
     ocr_engines,
     text_separator,
     paragraph_mode,
+    watermark_opts,
   )?;
 
   if result.tables.is_empty() {

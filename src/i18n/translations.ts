@@ -149,6 +149,13 @@ const en = {
   "settings.textSeparatorDesc":
     "Character used to join OCR blocks within a single line",
   "settings.textAndLineBreak": "Text & Line Breaks",
+  "settings.stripWatermark": "Filter watermarks",
+  "settings.stripWatermarkDesc":
+    "Remove text watermarks from PDF output. Normal content is kept; a single horizontal watermark can be listed below",
+  "settings.watermarkKeywords": "Watermark keywords",
+  "settings.watermarkKeywordsDesc":
+    "Text to always remove, one per line or comma-separated (case-insensitive)",
+  "settings.watermarkKeywordsPlaceholder": "e.g. CONFIDENTIAL, 内部资料",
   "settings.paragraphMode": "Paragraph line breaks",
   "settings.paragraphMode.smart": "Smart merge",
   "settings.paragraphMode.smartDesc":
@@ -641,6 +648,13 @@ const zh: Record<TranslationKey, string> = {
   "settings.textSeparator": "文本连接符",
   "settings.textSeparatorDesc": "用于连接同一行内 OCR 文本块的字符",
   "settings.textAndLineBreak": "文本与换行",
+  "settings.stripWatermark": "过滤水印",
+  "settings.stripWatermarkDesc":
+    "从 PDF 解析结果中去除文字水印. 正常内容会保留; 单页横排水印可在下方填写关键词",
+  "settings.watermarkKeywords": "水印关键词",
+  "settings.watermarkKeywordsDesc":
+    "始终删除的水印文字，每行一个或用逗号分隔（不区分大小写）",
+  "settings.watermarkKeywordsPlaceholder": "例如: CONFIDENTIAL、内部资料",
   "settings.paragraphMode": "段落换行模式",
   "settings.paragraphMode.smart": "智能合并",
   "settings.paragraphMode.smartDesc":

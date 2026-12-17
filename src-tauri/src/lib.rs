@@ -135,6 +135,8 @@ async fn convert_pdf(
   let use_cache = settings.cache_extracted_text;
   let text_separator = settings.text_separator;
   let paragraph_mode = settings.paragraph_mode;
+  let strip_watermark = settings.strip_watermark;
+  let watermark_keywords = settings.watermark_keywords;
   tauri::async_runtime::spawn_blocking(move || {
     core::convert::convert_pdf(
       &path,
@@ -143,6 +145,8 @@ async fn convert_pdf(
       exclusions.as_ref(),
       &text_separator,
       paragraph_mode,
+      strip_watermark,
+      &watermark_keywords,
     )
   })
   .await
@@ -552,6 +556,10 @@ async fn extract_draw_table(
       remote_prompt: &remote_prompt,
       force_ocr,
     };
+    let watermark_opts = core::watermark::WatermarkOptions {
+      enabled: settings.strip_watermark,
+      keywords: settings.watermark_keywords,
+    };
     core::line_draw::extract_tables_from_draw_lines(
       &path,
       &draw_data,
@@ -559,6 +567,7 @@ async fn extract_draw_table(
       Some(&engines),
       &text_separator,
       paragraph_mode,
+      &watermark_opts,
     )
   })
   .await
@@ -587,6 +596,10 @@ async fn extract_draw_table_to_markdown(
       remote_prompt: &remote_prompt,
       force_ocr,
     };
+    let watermark_opts = core::watermark::WatermarkOptions {
+      enabled: settings.strip_watermark,
+      keywords: settings.watermark_keywords,
+    };
     core::line_draw::extract_tables_and_merge(
       &path,
       &draw_data,
@@ -595,6 +608,7 @@ async fn extract_draw_table_to_markdown(
       Some(&engines),
       &text_separator,
       paragraph_mode,
+      &watermark_opts,
     )
   })
   .await

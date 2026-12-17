@@ -77,6 +77,15 @@ and Simplified Chinese - switchable at runtime.
   page numbers). Exclusions can be applied per-page or to all pages at once.
   Both `convert_pdf` and the hybrid session path accept an `exclusions`
   payload. See [design/00010_pdf-exclude-region.md](./design/00010_pdf-exclude-region.md).
+- **Watermark filtering (opt-in)** - when `stripWatermark` is enabled
+  (default off), text watermarks are removed from the PDF output: diagonal /
+  vertical rotation, pale or oversized text and cross-page repeated anchored
+  strings are detected document-wide from pdf-inspector's positioned items
+  (`core/watermark.rs`), dropped at item level on text pages and draw-table
+  extraction, and stripped at text level from GFM table cells and OCR results.
+  A user keyword list (`watermarkKeywords`) always removes matching text; the
+  extraction cache stays unfiltered so toggling never re-decodes the PDF. See
+  [design/00023_pdf-watermark-removal.md](./design/00023_pdf-watermark-removal.md).
 - **Paragraph mode** - configurable line-break policy for how extracted text
   lines are joined: **Guided** (default) merges wrapped lines only within
   user-selected table columns, **Smart** merges soft line breaks inside
@@ -348,6 +357,7 @@ doccraft/
 │  │     ├─ layout.rs            # Local layout analysis (off / paddle modes)
 │  │     ├─ paragraph.rs         # Paragraph line-break mode logic (guided / smart / none) + OCR text cleanup
 │  │     ├─ region_exclude.rs    # PDF region exclusion backend
+│  │     ├─ watermark.rs         # Watermark detection / removal (opt-in, 00023)
 │  │     └─ usage_stats.rs       # Local usage statistics (JSONL log + aggregation)
 │  ├─ resources/models/          # Bundled models, delivered as <install dir>/models
 │  │  ├─ *.mnn                   # Tiny + Small PaddleOCR model tiers
@@ -554,7 +564,7 @@ cargo check --manifest-path src-tauri/Cargo.toml
   **Tiny model tier**: new fastest PaddleOCR tier alongside small (default)
   and medium.
 - **Design docs** - numbered proposals live under
-  [docs/design/](./design/) (`00001` through `00022`).
+  [docs/design/](./design/) (`00001` through `00023`).
 - **Changelogs** - version release notes live under
   [docs/changelog/](./changelog/).
 
@@ -626,6 +636,10 @@ cargo check --manifest-path src-tauri/Cargo.toml
     the paragraph policy: strip zero-width / BOM characters, collapse
     whitespace runs incl. full-width U+3000, normalize CJK ↔ Latin/digit
     spacing)
+  - `stripWatermark` (default `false` - filter text watermarks out of PDF
+    output; see [design/00023_pdf-watermark-removal.md](./design/00023_pdf-watermark-removal.md))
+  - `watermarkKeywords` (default `[]` - watermark keywords matched
+    case-insensitively as substrings; a hit is always removed)
   - `stripMdSyntax` (default `false` - strip inline Markdown syntax
     (`**bold**`, `` `code` ``, `[text](url)`) from cells when writing Excel)
   - `writeNumeric` (default `false` - write plain integers / decimals /

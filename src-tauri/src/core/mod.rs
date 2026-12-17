@@ -16,6 +16,7 @@ pub mod settings;
 pub mod snip;
 pub mod update;
 pub mod usage_stats;
+pub mod watermark;
 
 /// Directory the application is installed in - the folder holding the
 /// executable. All bundled resources and the runtime-generated `data/`
