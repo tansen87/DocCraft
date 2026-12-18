@@ -811,14 +811,23 @@ pub fn start_session(
 ) -> Result<HybridSessionInfo, String> {
   let start = Instant::now();
 
-  let use_cache = settings::get_app_settings(app)?.cache_extracted_text;
-  let text_separator = settings::get_app_settings(app)?.text_separator;
-  let ext = extract_cache::cached_extraction(path, use_cache, &text_separator)
-    .map_err(|e| format!("Text extraction failed: {e}"))?;
+  let app_settings_for_extract = settings::get_app_settings(app)?;
+  let use_cache = app_settings_for_extract.cache_extracted_text;
+  let text_separator = app_settings_for_extract.text_separator;
+  // Detect first: its page count lets the extraction skip an extra page-count
+  // decode, and detection is metadata-only (docs/design/00024 §5.3).
+  let det = pdf_inspector::detect_pdf(path).map_err(|e| e.to_string())?;
+  let ext = extract_cache::cached_extraction_with(
+    path,
+    use_cache,
+    &text_separator,
+    Some(det.page_count),
+    app_settings_for_extract.single_pass_extraction,
+    None,
+  )
+  .map_err(|e| format!("Text extraction failed: {e}"))?;
   let page_markdowns = &ext.page_markdowns;
   let page_count = page_markdowns.len() as u32;
-
-  let det = pdf_inspector::detect_pdf(path).map_err(|e| e.to_string())?;
 
   // The pages actually included in this session. A page range (converted at
   // the document's page count) restricts conversion to a subset - e.g. one
@@ -899,11 +908,13 @@ pub fn start_session(
         page_markdowns,
         &ext.line_meta,
         &ext.items,
+        &ext.item_ranges,
         &ext.pages_with_tables,
         &ext.needs_ocr_flags,
         exclusions,
         &watermark_scan,
         &text_separator,
+        None,
       );
       (
         texts.iter().map(|t| t.markdown.clone()).collect(),
@@ -1242,6 +1253,7 @@ pub fn finish_session(store: &HybridStore, session_id: &str) -> Result<ConvertRe
     failed_pages: session.failed_pages,
     ocr_confidence: (session.ocr_confidence_count > 0)
       .then(|| (session.ocr_confidence_sum / session.ocr_confidence_count as f64) as f32),
+    stage_timings: None,
   })
 }
 

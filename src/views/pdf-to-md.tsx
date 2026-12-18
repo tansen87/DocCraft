@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/tooltip";
 import { StatusBadge } from "@/components/ui/status-badge";
 import {
+  convertCancel,
   convertPdf,
   detectPdf,
   exportMarkdown,
@@ -125,10 +126,19 @@ export function BatchView() {
         const ocrPages = isForce
           ? Array.from({ length: det.pageCount }, (_, i) => i + 1)
           : needOcr;
-        result =
-          settings.ocrMode !== "disabled"
-            ? await convertWithOcr(job.path, ocrPages, undefined, isCancelled)
-            : await convertPdf(job.path);
+        if (settings.ocrMode !== "disabled") {
+          result = await convertWithOcr(
+            job.path,
+            ocrPages,
+            undefined,
+            isCancelled,
+          );
+        } else {
+          const local = await convertPdf(job.path, undefined, null, job.id);
+          // Soft-cancelled on the backend (00026 P0-3).
+          if (!local) throw new CancelledError();
+          result = local;
+        }
         if (isCancelled()) throw new CancelledError();
         patchItem(job.id, { status: "done", result });
         const ocrEngine = engineForMode(settings.ocrMode);
@@ -196,6 +206,8 @@ export function BatchView() {
     for (const it of itemsRef.current) {
       if (it.status !== "converting") continue;
       cancelRef.current.add(it.id);
+      // Stop the backend decode too, not only the OCR/JS loop (00026 P0-3).
+      void convertCancel(it.id).catch(() => {});
       if (!queueRef.current.some((j) => j.id === it.id)) {
         queueRef.current.push({ id: it.id, path: it.path });
       }
@@ -209,6 +221,7 @@ export function BatchView() {
   const cancelItem = useCallback((id: string) => {
     queueRef.current = queueRef.current.filter((j) => j.id !== id);
     cancelRef.current.add(id);
+    void convertCancel(id).catch(() => {});
   }, []);
 
   const addFiles = useCallback(

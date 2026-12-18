@@ -25,6 +25,33 @@ export interface ConvertResult extends DetectResult {
   failedPages: number[];
   /** Average confidence (0..1) of the local PaddleOCR results; absent for pure-text / AI / disabled conversions. */
   ocrConfidence?: number | null;
+  /** Per-stage timing breakdown (docs/design/00026); absent on the hybrid OCR path. */
+  stageTimings?: StageTimings | null;
+}
+
+/** Wall-clock cost of each conversion stage, in milliseconds. */
+export interface StageTimings {
+  readMs: number;
+  /** pdf-inspector markdown pass (a full document decode). */
+  markdownMs: number;
+  /** pdf-inspector positioned-items pass (a second full decode). */
+  itemsMs: number;
+  /** Per-page line rebuild from items. */
+  rebuildMs: number;
+  /** Paragraph policy + document assembly. */
+  paragraphMs: number;
+  /** True when the decode came from the extraction cache (timings then describe that decode). */
+  cached: boolean;
+}
+
+/** Progress event emitted while a conversion runs (`convert://progress`). */
+export interface ConvertProgressEvent {
+  jobId: string;
+  /** Backend stage name: read / markdown / items / rebuild / paragraph. */
+  stage: string;
+  /** Pages done in the current stage (0 for stage markers). */
+  current: number;
+  total: number;
 }
 
 export interface OcrModel {
@@ -80,6 +107,13 @@ export interface AppSettings {
    * document decode stays resident); turn off for very large documents.
    */
   cacheExtractedText: boolean;
+  /**
+   * Single-pass extraction (00026 P1): decode a PDF once and rebuild text pages
+   * from the positioned items, running pdf-inspector's markdown pass only for
+   * table / garbled pages. Roughly halves the cost of a large text PDF; turn it
+   * off to force the exact two-pass path.
+   */
+  singlePassExtraction: boolean;
   /**
    * Only export the GFM tables when converting Markdown to Excel; when false,
    * the whole document content (tables and plain text) is written into the
@@ -487,10 +521,12 @@ export type DrawTool = "vertical" | "horizontal" | "exclude" | "merge";
 // ─── Status bar activity & notices ───────────────────────────────────────
 
 /** Long-running task phase reported by the status bar progress indicator. */
-export type ActivityPhase = "extract" | "ocr" | "imageOcr";
+export type ActivityPhase = "extract" | "parse" | "ocr" | "imageOcr";
 
 export interface ActivityProgress {
   phase: ActivityPhase;
+  /** Backend stage name for the `parse` phase (read / markdown / items / rebuild / paragraph). */
+  stage?: string;
   /** Pages completed so far (omit for an indeterminate task). */
   current?: number;
   /** Total pages of this phase (when determinate). */

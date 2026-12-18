@@ -51,6 +51,44 @@ impl PageText {
   }
 }
 
+/// Per-page `[start, end)` ranges into a **page-sorted** item slice, indexed by
+/// `page - 1` (docs/design/00026 P0-1).
+///
+/// Rebuilding one page at a time used to scan every item for each page
+/// (O(pages × items)); with this index each page only touches its own slice.
+/// `items` must be sorted by `page` (stable); pages with no items get an empty
+/// range.
+pub fn page_ranges(items: &[TextItem], page_count: u32) -> Vec<(u32, u32)> {
+  let mut ranges = vec![(0u32, 0u32); page_count as usize];
+  let len = ranges.len();
+  let mut current: u32 = 0;
+  let mut start: usize = 0;
+  for (i, it) in items.iter().enumerate() {
+    if it.page != current {
+      if current != 0 && (current as usize) <= len {
+        ranges[(current - 1) as usize] = (start as u32, i as u32);
+      }
+      current = it.page;
+      start = i;
+    }
+  }
+  if current != 0 && (current as usize) <= len {
+    ranges[(current - 1) as usize] = (start as u32, items.len() as u32);
+  }
+  ranges
+}
+
+/// The items belonging to `page_no` (empty slice when the page has none).
+fn page_slice<'a>(items: &'a [TextItem], ranges: &[(u32, u32)], page_no: u32) -> &'a [TextItem] {
+  ranges
+    .get(page_no.saturating_sub(1) as usize)
+    .map(|&(start, end)| {
+      let (start, end) = (start as usize, end as usize);
+      items.get(start..end).unwrap_or(&[])
+    })
+    .unwrap_or(&[])
+}
+
 /// Rebuild the document markdown page by page, keeping every visual line on
 /// its own line, returning one [`PageText`] per page (in document order).
 ///
@@ -59,12 +97,16 @@ impl PageText {
 /// * Every other page is rebuilt: each visual line is kept on its own line
 ///   and its geometry is captured in [`PageText::line_meta`].
 ///
+/// `ranges` is the [`page_ranges`] index of `items`, so each page scans only its
+/// own items instead of the whole document.
+///
 /// `separator` joins the text items that share a visual line (the app's
 /// "text separator" setting, e.g. `"|"` for column layouts); an empty value
 /// falls back to a single space so words never get glued together.
 pub fn rebuild_pages(
   pages: &[pdf_inspector::PageMarkdown],
   items: &[TextItem],
+  ranges: &[(u32, u32)],
   pages_with_tables: &[u32],
   separator: &str,
 ) -> Vec<PageText> {
@@ -72,11 +114,10 @@ pub fn rebuild_pages(
   for page in pages {
     let page_no = page.page + 1;
     let has_table = pages_with_tables.contains(&page_no);
-    let page_items: Vec<&TextItem> = items
+    let page_items: Vec<&TextItem> = page_slice(items, ranges, page_no)
       .iter()
       .filter(|it| {
-        it.page == page_no
-          && matches!(it.item_type, ItemType::Text | ItemType::FormField)
+        matches!(it.item_type, ItemType::Text | ItemType::FormField)
           && !it.text.trim().is_empty()
       })
       .collect();
@@ -113,6 +154,9 @@ pub fn rebuild_pages(
 /// `line_meta` (parallel to `page_markdowns`, from the original extraction) is
 /// carried through for untouched pages so their geometry survives an
 /// exclusion that does not touch them; rebuilt pages get fresh meta.
+/// Exclusion-only variant of [`rebuild_pages_filtered`], kept for tests and for
+/// callers that have no watermark scan.
+#[allow(dead_code)]
 pub fn rebuild_pages_excluding(
   page_markdowns: &[String],
   line_meta: &[Vec<LineMeta>],
@@ -122,15 +166,20 @@ pub fn rebuild_pages_excluding(
   spec: &ExcludeRegions,
   separator: &str,
 ) -> Vec<PageText> {
+  let mut sorted = items.to_vec();
+  sorted.sort_by_key(|it| it.page);
+  let ranges = page_ranges(&sorted, page_markdowns.len() as u32);
   rebuild_pages_filtered(
     page_markdowns,
     line_meta,
-    items,
+    &sorted,
+    &ranges,
     pages_with_tables,
     needs_ocr_flags,
     Some(spec),
     &WatermarkScan::default(),
     separator,
+    None,
   )
 }
 
@@ -148,46 +197,58 @@ pub fn rebuild_pages_excluding(
 /// [`watermark::strip_markdown`] when only watermarks hit it (preserving the
 /// table structure pdf-inspector produced). `needs_ocr` pages always keep
 /// their markdown - their content comes from the page image.
+/// `ranges` is the [`page_ranges`] index of `items`; the filtered copy gets its
+/// own index, so no page ever scans the whole document (00026 P0-1).
+/// `tick` is an optional `(done_pages, total_pages)` progress callback.
 pub fn rebuild_pages_filtered(
   page_markdowns: &[String],
   line_meta: &[Vec<LineMeta>],
   items: &[TextItem],
+  ranges: &[(u32, u32)],
   pages_with_tables: &[u32],
   needs_ocr_flags: &[bool],
   exclusions: Option<&ExcludeRegions>,
   scan: &WatermarkScan,
   separator: &str,
+  tick: Option<&dyn Fn(u32, u32)>,
 ) -> Vec<PageText> {
   let page_count = page_markdowns.len() as u32;
   let filters = exclusions
     .map(|spec| region_exclude::page_filters(spec, page_count))
     .unwrap_or_default();
-  // Watermark indices refer to the original slice, so drop them first.
-  let base = watermark::filter_items(items, scan);
-  let kept = if filters.is_empty() {
-    base
+  // Watermark indices refer to the original slice, so drop them first. With no
+  // filtering at all the original slice is borrowed (no whole-document copy).
+  let filtered: Option<Vec<TextItem>> = if scan.drop_indices.is_empty() && filters.is_empty() {
+    None
   } else {
-    region_exclude::filter_items(&base, &filters)
+    let base = watermark::filter_items(items, scan);
+    Some(if filters.is_empty() {
+      base
+    } else {
+      region_exclude::filter_items(&base, &filters)
+    })
   };
+  let kept: &[TextItem] = filtered.as_deref().unwrap_or(items);
+  let filtered_ranges = filtered.as_ref().map(|v| page_ranges(v, page_count));
+  let kept_ranges: &[(u32, u32)] = filtered_ranges.as_deref().unwrap_or(ranges);
   let wm_pages: std::collections::HashSet<u32> = scan.pages.iter().copied().collect();
   let mut parts = Vec::with_capacity(page_markdowns.len());
   for (i, markdown) in page_markdowns.iter().enumerate() {
     let page_no = (i + 1) as u32;
+    if let Some(tick) = tick {
+      if i % 32 == 0 {
+        tick(i as u32, page_count);
+      }
+    }
     let has_table = pages_with_tables.contains(&page_no);
     let needs_ocr = needs_ocr_flags.get(i).copied().unwrap_or(false);
     let excluded = filters.get(&page_no).is_some_and(|r| !r.is_empty());
     let watermark_hit = wm_pages.contains(&page_no);
-    let page_items: Vec<&TextItem> = kept
-      .iter()
-      .filter(|it| {
-        it.page == page_no
-          && matches!(it.item_type, ItemType::Text | ItemType::FormField)
-          && !it.text.trim().is_empty()
-      })
-      .collect();
+    let untouched = !excluded && !watermark_hit;
 
-    if !excluded && !watermark_hit {
-      // Untouched page: byte-identical to the cached extraction.
+    if untouched {
+      // Untouched page: byte-identical to the cached extraction, no per-page
+      // item scan at all.
       let meta = line_meta.get(i).cloned().unwrap_or_default();
       parts.push(PageText {
         markdown: markdown.clone(),
@@ -195,6 +256,14 @@ pub fn rebuild_pages_filtered(
       });
       continue;
     }
+
+    let page_items: Vec<&TextItem> = page_slice(kept, kept_ranges, page_no)
+      .iter()
+      .filter(|it| {
+        matches!(it.item_type, ItemType::Text | ItemType::FormField)
+          && !it.text.trim().is_empty()
+      })
+      .collect();
 
     let text = if needs_ocr {
       // Carry the original geometry through so paragraph joining still sees it.
@@ -221,7 +290,68 @@ pub fn rebuild_pages_filtered(
     };
     parts.push(text);
   }
+  if let Some(tick) = tick {
+    tick(page_count, page_count);
+  }
   parts
+}
+
+/// Whole-document rebuild produced from positioned items only - no per-page
+/// markdown pass (docs/design/00026 P1).
+#[derive(Debug, Default)]
+pub struct ItemOnlyRebuild {
+  pub markdowns: Vec<String>,
+  pub line_meta: Vec<Vec<LineMeta>>,
+  pub needs_ocr_flags: Vec<bool>,
+}
+
+/// Rebuild every page from items alone.
+///
+/// Text pages go through the same [`lines_to_markdown_with_meta`] the cached
+/// path uses, so their output is identical. Pages without a text layer carry
+/// pdf-inspector's `![Image: …](image)` placeholders and are flagged
+/// `needs_ocr`, matching what the upstream markdown pass produces for them.
+pub fn rebuild_document_from_items(
+  items: &[TextItem],
+  ranges: &[(u32, u32)],
+  page_count: u32,
+  separator: &str,
+) -> ItemOnlyRebuild {
+  // Pages are independent pure-CPU work once the items are in memory, so the
+  // rebuild shards across threads and is reassembled in page order
+  // (docs/design/00026 P2-10).
+  let pages: Vec<(String, Vec<LineMeta>, bool)> =
+    crate::core::par::map_pages(page_count, |page_no| {
+      let slice = page_slice(items, ranges, page_no);
+      let page_items: Vec<&TextItem> = slice
+        .iter()
+        .filter(|it| {
+          matches!(it.item_type, ItemType::Text | ItemType::FormField)
+            && !it.text.trim().is_empty()
+        })
+        .collect();
+      if page_items.is_empty() {
+        return (
+          crate::core::layout_probe::image_placeholder_markdown(slice),
+          Vec::new(),
+          true,
+        );
+      }
+      let (markdown, meta) = lines_to_markdown_with_meta(&page_items, separator);
+      (markdown, meta, false)
+    });
+
+  let mut out = ItemOnlyRebuild {
+    markdowns: Vec::with_capacity(pages.len()),
+    line_meta: Vec::with_capacity(pages.len()),
+    needs_ocr_flags: Vec::with_capacity(pages.len()),
+  };
+  for (markdown, meta, needs_ocr) in pages {
+    out.markdowns.push(markdown);
+    out.line_meta.push(meta);
+    out.needs_ocr_flags.push(needs_ocr);
+  }
+  out
 }
 
 /// Pages that truly need OCR: detection-flagged pages plus any page whose
@@ -928,6 +1058,54 @@ mod tests {
   }
 
   #[test]
+  fn page_ranges_slice_each_page_from_a_page_sorted_slice() {
+    let mut items = vec![
+      item("p1a", 0.0, 0.0, 10.0, 12.0),
+      item("p1b", 0.0, 20.0, 10.0, 12.0),
+      item("p3", 0.0, 0.0, 10.0, 12.0),
+    ];
+    items[2].page = 3;
+    // Pages absent from the items (2 and 4) keep the default empty range.
+    assert_eq!(
+      page_ranges(&items, 4),
+      vec![(0, 2), (0, 0), (2, 3), (0, 0)]
+    );
+    // The index only covers the pages the caller asked about.
+    assert_eq!(page_ranges(&items, 2), vec![(0, 2), (0, 0)]);
+  }
+
+  #[test]
+  fn rebuild_pages_reads_only_the_items_of_its_own_page() {
+    let mut items = vec![
+      item("alpha", 72.0, 790.0, 40.0, 12.0),
+      item("beta", 72.0, 770.0, 40.0, 12.0),
+    ];
+    for it in &mut items {
+      it.page = 2;
+    }
+    let pages = vec![
+      pdf_inspector::PageMarkdown {
+        page: 0,
+        markdown: "page one".to_string(),
+        needs_ocr: false,
+        ocr_reason: None,
+      },
+      pdf_inspector::PageMarkdown {
+        page: 1,
+        markdown: "page two".to_string(),
+        needs_ocr: false,
+        ocr_reason: None,
+      },
+    ];
+    let ranges = page_ranges(&items, 2);
+    let out = rebuild_pages(&pages, &items, &ranges, &[], " ");
+    // Page 1 has no items, so its original markdown is kept as-is; page 2 is
+    // rebuilt from its own slice only.
+    assert_eq!(out[0].markdown, "page one");
+    assert_eq!(out[1].markdown, "alpha\nbeta");
+  }
+
+  #[test]
   fn watermark_item_is_dropped_from_a_rebuilt_text_page() {
     let items = vec![
       item("hello", 72.0, 790.0, 40.0, 12.0),
@@ -936,15 +1114,18 @@ mod tests {
     ];
     let scan = watermark::scan(&items, &watermark_opts());
     assert_eq!(scan.removed_items, 1);
+    let ranges = page_ranges(&items, 1);
     let out = rebuild_pages_filtered(
       &["hello\nworld\nCONFIDENTIAL".to_string()],
       &[Vec::new()],
       &items,
+      &ranges,
       &[],
       &[false],
       None,
       &scan,
       " ",
+      None,
     );
     assert_eq!(out[0].markdown, "hello\nworld");
   }
@@ -960,15 +1141,18 @@ mod tests {
 | 李四 | 35 | 上海 |";
     let scan = watermark::scan(&items, &watermark_opts());
     assert_eq!(scan.removed_items, 1);
+    let ranges = page_ranges(&items, 1);
     let out = rebuild_pages_filtered(
       &[original_md.to_string()],
       &[Vec::new()],
       &items,
+      &ranges,
       &[1],
       &[false],
       None,
       &scan,
       "|",
+      None,
     );
     let expected = "\
 | 姓名 | 年龄 | 城市 |
@@ -983,15 +1167,18 @@ mod tests {
     let items = grid_items();
     let original_md = "| 姓名 | 年龄 | 城市 |\n| --- | --- | --- |\n| 张三 | 28 | DRAFT |";
     let empty = WatermarkScan::default();
+    let ranges = page_ranges(&items, 1);
     let out = rebuild_pages_filtered(
       &[original_md.to_string()],
       &[Vec::new()],
       &items,
+      &ranges,
       &[1],
       &[false],
       None,
       &empty,
       "|",
+      None,
     );
     assert_eq!(out[0].markdown, original_md);
     let off = watermark::WatermarkOptions {

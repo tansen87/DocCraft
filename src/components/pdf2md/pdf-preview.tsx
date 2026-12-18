@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -16,6 +17,7 @@ import workerSrc from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { registerPdfDocument, unregisterPdfDocument } from "@/lib/pdf-doc-registry";
 import { GlassPanel } from "@/components/ui/glass-panel";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
@@ -24,24 +26,44 @@ const MAX_DPR = 1.5;
 const RESIZE_DEBOUNCE_MS = 150;
 const IO_BUFFER_PX = 600;
 const DEFAULT_ASPECT = "0.7071";
+/** Vertical gap between page cards (`gap-3`), also used by the offset math. */
+const PAGE_GAP_PX = 12;
+/** Mount pages this far above/below the viewport so scrolling stays ahead. */
+const OVERSCAN_PX = 1200;
+/** Never mount fewer than this many pages (tiny panes would mount 1-2). */
+const MIN_WINDOW_PAGES = 6;
 
 /**
- * The rendered page grid. The actual bitmaps live in canvases owned by the
- * parent (via callback refs), so this list is pure with respect to props and
- * free of state/context - memoizing it keeps bulk language/theme re-renders of
- * the surrounding panes from rebuilding hundreds of page wrappers.
+ * The rendered page grid, virtualized (docs/design/00026 P2-8).
+ *
+ * Only the pages inside the current window are mounted - before this, a
+ * 3000-page document mounted 3000 wrappers, 3000 canvases and 3000
+ * IntersectionObserver targets and re-created the whole set every time an
+ * aspect ratio arrived. Cards are absolutely positioned inside a spacer of the
+ * estimated total height, so the scrollbar still reflects the document while
+ * only ~20 nodes exist.
+ *
+ * The bitmaps live in canvases owned by the parent (via callback refs), so this
+ * list stays pure with respect to props and free of state/context - memoizing
+ * it keeps bulk language/theme re-renders of the surrounding panes from
+ * rebuilding the mounted cards.
  */
 const PageGrid = memo(function PageGrid({
-  pageCount,
-  aspects,
+  pages,
+  offsets,
+  heights,
   focusing,
   onPageSelect,
   renderPageOverlay,
   onWrapperRef,
   onCanvasRef,
 }: {
-  pageCount: number;
-  aspects: Record<number, string>;
+  /** Mounted page numbers (1-indexed, ascending). */
+  pages: number[];
+  /** Top offset per page, indexed by page number. */
+  offsets: number[];
+  /** Estimated card height per page, indexed by page number. */
+  heights: number[];
   focusing: number | null;
   onPageSelect?: (page: number) => void;
   renderPageOverlay?: (page: number) => ReactNode;
@@ -50,14 +72,20 @@ const PageGrid = memo(function PageGrid({
 }) {
   return (
     <>
-      {Array.from({ length: pageCount }, (_, i) => (
+      {pages.map((page) => (
         <div
-          key={i}
-          data-page={i + 1}
-          ref={onWrapperRef(i + 1)}
-          onClick={onPageSelect ? () => onPageSelect(i + 1) : undefined}
+          key={page}
+          data-page={page}
+          ref={onWrapperRef(page)}
+          onClick={onPageSelect ? () => onPageSelect(page) : undefined}
           role={onPageSelect ? "button" : undefined}
-          style={{ aspectRatio: aspects[i + 1] ?? DEFAULT_ASPECT }}
+          style={{
+            position: "absolute",
+            left: 0,
+            right: 0,
+            top: offsets[page] ?? 0,
+            height: heights[page],
+          }}
           className={cn("w-full", onPageSelect && "cursor-pointer")}
         >
           {/* Ring/hover states live OUTSIDE the dark-mode invert filter
@@ -67,18 +95,18 @@ const PageGrid = memo(function PageGrid({
             className={cn(
               "relative h-full w-full overflow-hidden rounded-md shadow-sm ring-1 ring-border/40 transition-shadow dark:shadow-none",
               onPageSelect && "hover:ring-2 hover:ring-primary/70",
-              focusing === i + 1 && "ring-2 ring-primary",
+              focusing === page && "ring-2 ring-primary",
             )}
           >
             <div className="h-full w-full overflow-hidden rounded-md bg-white dark:invert dark:hue-rotate-180">
               <canvas
-                ref={onCanvasRef(i + 1)}
+                ref={onCanvasRef(page)}
                 className="block h-auto w-full"
               />
             </div>
             {/* Overlays (exclusion regions) sit outside the dark-mode
                 invert filter so their colors stay true to the theme. */}
-            {renderPageOverlay?.(i + 1)}
+            {renderPageOverlay?.(page)}
           </div>
         </div>
       ))}
@@ -152,33 +180,149 @@ export function PdfPreview({
   const [visible, setVisible] = useState<ReadonlySet<number>>(new Set());
   const [aspects, setAspects] = useState<Record<number, string>>({});
   const [tick, setTick] = useState(0);
+  /** Width available to a page card, measured once per resize. */
+  const [colWidth, setColWidth] = useState(0);
+  /** Scroll offset + viewport height of the pane, driving the mount window. */
+  const [viewport, setViewport] = useState({ top: 0, height: 0 });
+  /** IntersectionObserver watching the currently mounted cards. */
+  const ioRef = useRef<IntersectionObserver | null>(null);
 
   // Stable callback refs handed to the memoized PageGrid so parent re-renders
   // (language/theme) don't cheapen the memo: the grid can rebuild its entries
   // without those callbacks changing identity on the parent's own re-render.
+  //
+  // The functions are cached per page on purpose. React invokes a changed
+  // callback ref with `null` and then with the element on every render, so a
+  // fresh closure per render would look like an unmount and wipe the
+  // "already rendered" marks (and the IntersectionObserver membership) on every
+  // scroll tick.
+  //
+  // The wrapper ref also maintains the IntersectionObserver membership: cards
+  // mount and unmount as the window slides, so observing them once up front
+  // (the previous approach) cannot work anymore.
+  const wrapperRefFns = useRef(new Map<number, (el: HTMLDivElement | null) => void>());
+  const canvasRefFns = useRef(new Map<number, (el: HTMLCanvasElement | null) => void>());
+
   const onWrapperRef = useCallback(
-    (page: number) => (el: HTMLDivElement | null) => {
-      if (el) wrapperRefs.current.set(page, el);
-      else wrapperRefs.current.delete(page);
+    (page: number) => {
+      let fn = wrapperRefFns.current.get(page);
+      if (!fn) {
+        fn = (el: HTMLDivElement | null) => {
+          const previous = wrapperRefs.current.get(page);
+          if (previous === el) return;
+          if (previous) {
+            ioRef.current?.unobserve(previous);
+            wrapperRefs.current.delete(page);
+          }
+          if (el) {
+            wrapperRefs.current.set(page, el);
+            ioRef.current?.observe(el);
+          } else {
+            // Cards that leave the window never emit an IO "leave" event, so
+            // drop them here; otherwise `visible` grows to the whole document.
+            setVisible((prev) => {
+              if (!prev.has(page)) return prev;
+              const next = new Set(prev);
+              next.delete(page);
+              return next;
+            });
+          }
+        };
+        wrapperRefFns.current.set(page, fn);
+      }
+      return fn;
     },
     [],
   );
   const onCanvasRef = useCallback(
-    (page: number) => (el: HTMLCanvasElement | null) => {
-      if (el) canvasRefs.current.set(page, el);
-      else canvasRefs.current.delete(page);
+    (page: number) => {
+      let fn = canvasRefFns.current.get(page);
+      if (!fn) {
+        fn = (el: HTMLCanvasElement | null) => {
+          if (el) {
+            canvasRefs.current.set(page, el);
+            return;
+          }
+          canvasRefs.current.delete(page);
+          // The card left the window: its bitmap is gone, so the page must
+          // render again when it comes back. Without this the remounted canvas
+          // stays blank because the page is still marked as rendered.
+          renderedRef.current.delete(page);
+        };
+        canvasRefFns.current.set(page, fn);
+      }
+      return fn;
     },
     [],
   );
+
+  /**
+   * Estimated layout of every page: cumulative top offsets and card heights.
+   * Linear in `pageCount`, but the result only feeds the windowed render, so a
+   * few thousand entries per aspect update is cheap.
+   */
+  const layout = useMemo(() => {
+    const count = pageCount ?? 0;
+    const offsets = new Array<number>(count + 1).fill(0);
+    const heights = new Array<number>(count + 1).fill(0);
+    let y = 0;
+    for (let page = 1; page <= count; page += 1) {
+      const ratio = Number(aspects[page] ?? DEFAULT_ASPECT) || 0.7071;
+      const height = colWidth > 0 ? colWidth / ratio : 800;
+      offsets[page] = y;
+      heights[page] = height;
+      y += height + PAGE_GAP_PX;
+    }
+    return { offsets, heights, total: Math.max(0, y - PAGE_GAP_PX) };
+  }, [pageCount, aspects, colWidth]);
+
+  /** Mounted page numbers: whatever intersects the viewport plus overscan. */
+  const windowPages = useMemo(() => {
+    const count = pageCount ?? 0;
+    if (count === 0) return [] as number[];
+    const leading = () =>
+      Array.from(
+        { length: Math.min(count, MIN_WINDOW_PAGES) },
+        (_, i) => i + 1,
+      );
+    // Pane not measured yet (first paint, hidden pane): mount a small leading
+    // window so the first screen still fills.
+    if (viewport.height <= 0) return leading();
+    const from = viewport.top - OVERSCAN_PX;
+    const to = viewport.top + viewport.height + OVERSCAN_PX;
+    const pages: number[] = [];
+    // Offsets are monotonic, so scan from the first page whose card can still
+    // be below `from` (a linear scan over 3000 numbers is ~microseconds and
+    // avoids a hand-rolled binary search that must stay in sync with the
+    // height estimates).
+    for (let page = 1; page <= count; page += 1) {
+      const top = layout.offsets[page];
+      const bottom = top + layout.heights[page];
+      if (bottom < from) continue;
+      if (top > to) break;
+      pages.push(page);
+    }
+    if (pages.length > 0) return pages;
+    // Scrolled beyond the estimates (real pages turned out shorter than the
+    // 0.7071 default): fall back to the page nearest the viewport.
+    let nearest = 1;
+    for (let page = 1; page <= count; page += 1) {
+      if (layout.offsets[page] <= viewport.top) nearest = page;
+      else break;
+    }
+    return [nearest];
+  }, [pageCount, layout, viewport]);
 
   useEffect(() => {
     const el = surfaceRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     lastWidth.current = el.clientWidth;
+    setColWidth(el.clientWidth);
     const ro = new ResizeObserver(() => {
       const w = el.clientWidth;
       if (Math.abs(w - lastWidth.current) > 4) {
         lastWidth.current = w;
+        setColWidth(w);
         clearTimeout(resizeTimer.current);
         resizeTimer.current = setTimeout(() => {
           renderedRef.current.clear();
@@ -217,10 +361,14 @@ export function PdfPreview({
       }
     }
     renderedRef.current.clear();
+    // Withdraw the shared handle before destroying the document so the OCR
+    // renderer can never touch a disposed pdf.js document (00026 P1-6). When an
+    // OCR run still borrows it, the registry defers the destroy to that run.
+    const canDestroy = unregisterPdfDocument(docRef.current);
     docRef.current = null;
     const task = loadingTaskRef.current;
     loadingTaskRef.current = null;
-    if (task) void task.destroy();
+    if (task && canDestroy) void task.destroy();
   }, []);
 
   // Suspend while hidden to the tray: drop the pdf.js document and bitmaps.
@@ -288,6 +436,9 @@ export function PdfPreview({
       .then((doc) => {
         if (cancelled) return;
         docRef.current = doc;
+        // Publish the open document so the OCR renderer reuses this parse
+        // instead of parsing the same file a second time (00026 P1-6).
+        registerPdfDocument(path, doc, () => void task.destroy());
         setPageCount(doc.numPages);
         setStatus("ready");
       })
@@ -372,9 +523,33 @@ export function PdfPreview({
       },
       { root, rootMargin: `${IO_BUFFER_PX}px 0px` },
     );
-
+    ioRef.current = io;
     for (const el of wrapperRefs.current.values()) io.observe(el);
-    return () => io.disconnect();
+
+    // Track the pane's scroll offset: it decides which pages are mounted.
+    const viewportEl = root as HTMLElement | null;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      if (!viewportEl) return;
+      setViewport((prev) =>
+        prev.top === viewportEl.scrollTop &&
+        prev.height === viewportEl.clientHeight
+          ? prev
+          : { top: viewportEl.scrollTop, height: viewportEl.clientHeight },
+      );
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    };
+    viewportEl?.addEventListener("scroll", onScroll, { passive: true });
+    measure();
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      viewportEl?.removeEventListener("scroll", onScroll);
+      io.disconnect();
+      if (ioRef.current === io) ioRef.current = null;
+    };
   }, [status, pageCount, path]);
 
   useEffect(() => {
@@ -396,8 +571,7 @@ export function PdfPreview({
       try {
         const page = await doc.getPage(pageNum);
         if (cancelled || suspendedRef.current) return;
-        const width =
-          wrapper.clientWidth || surfaceRef.current?.clientWidth || 600;
+        const width = colWidth || surfaceRef.current?.clientWidth || 600;
         const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
         const base = page.getViewport({ scale: 1 });
         const scale = (width * dpr) / base.width;
@@ -436,7 +610,7 @@ export function PdfPreview({
     return () => {
       cancelled = true;
     };
-  }, [status, pageCount, tick, path, visible]);
+  }, [status, pageCount, tick, path, visible, colWidth]);
 
   useEffect(() => {
     for (const [pageNum, canvas] of canvasRefs.current) {
@@ -449,32 +623,66 @@ export function PdfPreview({
   }, [visible]);
 
   // Jump to a requested page (status bar notice chips / Markdown page-link).
-  // The page renders on demand once the IntersectionObserver sees it after the
-  // scroll. Nearby jumps animate; far jumps land instantly so 1000-page
+  // With a windowed grid the target card is usually not mounted yet, so scroll
+  // to its estimated offset first (which mounts it), then refine against the
+  // real element on the next frame. Far jumps land instantly so 1000-page
   // documents still hop in well under the acceptance budget.
   useEffect(() => {
     if (!scrollToPage || status !== "ready") return;
-    const el = wrapperRefs.current.get(scrollToPage.page);
-    if (!el) return;
-    const viewport = surfaceRef.current?.closest(
+    const viewportEl = surfaceRef.current?.closest(
       '[data-slot="scroll-area-viewport"]',
     ) as HTMLElement | null;
-    if (viewport) {
-      const delta =
-        el.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
-      el.scrollIntoView({
-        behavior:
-          Math.abs(delta) < viewport.clientHeight * 3 ? "smooth" : "auto",
-        block: "start",
+    const target = scrollToPage.page;
+    const estimated = layout.offsets[target] ?? 0;
+    const delta = estimated - (viewportEl?.scrollTop ?? 0);
+    const near = viewportEl
+      ? Math.abs(delta) < viewportEl.clientHeight * 3
+      : false;
+    if (viewportEl) {
+      viewportEl.scrollTo({
+        top: Math.max(0, estimated - 8),
+        behavior: near ? "smooth" : "auto",
       });
-    } else {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-    setFocusing(scrollToPage.page);
+    // Refine once the card for the target page exists (window slide + paint).
+    let frame = 0;
+    let tries = 0;
+    const settle = () => {
+      frame = 0;
+      const el = wrapperRefs.current.get(target);
+      if (!el) {
+        if (tries < 30) {
+          tries += 1;
+          frame = requestAnimationFrame(settle);
+        }
+        return;
+      }
+      const vp = surfaceRef.current?.closest(
+        '[data-slot="scroll-area-viewport"]',
+      ) as HTMLElement | null;
+      if (!vp) {
+        el.scrollIntoView({ block: "start" });
+        return;
+      }
+      const offset =
+        el.getBoundingClientRect().top - vp.getBoundingClientRect().top;
+      if (Math.abs(offset) > 2) {
+        vp.scrollTo({
+          top: Math.max(0, vp.scrollTop + offset - 8),
+          behavior: near ? "smooth" : "auto",
+        });
+      }
+    };
+    frame = requestAnimationFrame(settle);
+
+    setFocusing(target);
     clearTimeout(focusTimer.current);
     focusTimer.current = setTimeout(() => setFocusing(null), 1200);
-    return () => clearTimeout(focusTimer.current);
-  }, [scrollToPage, status]);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      clearTimeout(focusTimer.current);
+    };
+  }, [scrollToPage, status, layout]);
 
   return (
     <GlassPanel
@@ -501,7 +709,12 @@ export function PdfPreview({
         <ScrollArea className="h-full">
           <div
             ref={surfaceRef}
-            className="flex flex-col items-center gap-3 bg-muted/40 p-3"
+            className="relative flex flex-col items-center gap-3 bg-muted/40 p-3"
+            style={
+              status === "ready" && pageCount
+                ? { height: layout.total + 24 }
+                : undefined
+            }
           >
             {status === "loading" && (
               <div className="flex flex-col items-center gap-4 py-16">
@@ -517,8 +730,9 @@ export function PdfPreview({
             )}
             {status === "ready" && pageCount ? (
               <PageGrid
-                pageCount={pageCount}
-                aspects={aspects}
+                pages={windowPages}
+                offsets={layout.offsets}
+                heights={layout.heights}
                 focusing={focusing}
                 onPageSelect={onPageSelect}
                 renderPageOverlay={renderPageOverlay}

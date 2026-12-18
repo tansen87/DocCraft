@@ -228,13 +228,13 @@
 **方案**：
 
 1. 新增"PDF 工具"入口（可作为 PDF → MD 工作区的二级功能或独立 tab）。
-2. **拆分**：输入页码范围（复用已有 `grid_rebuild::parse_page_range`），后端用 `lopdf`（`pdf-inspector` 已依赖）写入子 PDF。
+2. **拆分**：输入页码范围（复用已有 `grid_rebuild::parse_page_range`），后端复用 `pdf-inspector` 内部的 PDF 解析/写入能力生成子 PDF（不新增直接依赖）。
 3. **合并**：多文件拖入，后端按顺序合并为一个 PDF。
 4. 拆分/合并后的 PDF 可直接进入转换流程（无缝衔接）。
 
 **验收**：拆分后的子 PDF 页数和内容与指定范围一致；合并后的 PDF 页数为各文件页数之和且顺序正确；拆分/合并后可直接转换。
 
-**影响范围**：`src-tauri/src/core/pdf_tools.rs`（新增）、`src-tauri/Cargo.toml`（`lopdf` 已传递依赖，需确认直接可用）、前端新增工具 UI。
+**影响范围**：`src-tauri/src/core/pdf_tools.rs`（新增）、`src-tauri/Cargo.toml`（沿用 `pdf-inspector` 的传递依赖，不放新的直接依赖）、前端新增工具 UI。
 
 ---
 

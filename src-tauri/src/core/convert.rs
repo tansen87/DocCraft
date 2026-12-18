@@ -20,7 +20,33 @@ pub fn detect_pdf(path: &str) -> Result<DetectResult, PdfError> {
   Ok(DetectResult::from(&det))
 }
 
-/// Full local conversion with visual line recovery.
+/// Cooperative control for one conversion: soft cancel + stage progress
+/// (docs/design/00026 P0-3).
+///
+/// Both callbacks are optional, so batch / CLI callers keep the old behaviour
+/// by passing an empty [`ConvertRun::default`].
+#[derive(Default)]
+pub struct ConvertRun<'a> {
+  /// Polled between stages (and inside the per-page rebuild). pdf-inspector's
+  /// own decode cannot be interrupted, so a cancel during decoding takes
+  /// effect as soon as the decode returns.
+  pub cancel: Option<&'a dyn Fn() -> bool>,
+  /// `(stage, current_pages, total_pages)`; stage is one of `read`, `markdown`,
+  /// `items`, `rebuild`, `paragraph`.
+  pub progress: Option<&'a dyn Fn(&'static str, u32, u32)>,
+}
+
+impl ConvertRun<'_> {
+  fn cancelled(&self) -> bool {
+    self.cancel.is_some_and(|cancel| cancel())
+  }
+
+  fn tick(&self, stage: &'static str, current: u32, total: u32) {
+    if let Some(progress) = self.progress {
+      progress(stage, current, total);
+    }
+  }
+}
 ///
 /// The document is loaded and extracted once per stage: fast metadata-only
 /// detection, per-page markdown + layout classification, and a second pass
@@ -52,11 +78,26 @@ pub fn convert_pdf(
   paragraph_mode: ParagraphMode,
   strip_watermark: bool,
   watermark_keywords: &[String],
-) -> Result<ConvertResult, PdfError> {
+  single_pass: bool,
+  run: &ConvertRun,
+) -> Result<Option<ConvertResult>, PdfError> {
   let start = Instant::now();
+  if run.cancelled() {
+    return Ok(None);
+  }
 
   let det = pdf_inspector::detect_pdf(path)?;
-  let ext = extract_cache::cached_extraction(path, use_cache, text_separator)?;
+  let ext = extract_cache::cached_extraction_with(
+    path,
+    use_cache,
+    text_separator,
+    Some(det.page_count),
+    single_pass,
+    run.progress,
+  )?;
+  if run.cancelled() {
+    return Ok(None);
+  }
 
   let page_count = ext.page_markdowns.len() as u32;
   let target_pages = grid_rebuild::parse_page_range(page_range, page_count)
@@ -90,45 +131,77 @@ pub fn convert_pdf(
   // Exclusions / watermark filtering are applied last: the OCR routing above is
   // decided from the unfiltered extraction, so a page emptied by a filter is
   // not mistaken for an image-only page that needs OCR.
-  let (page_markdowns, line_meta) = if has_exclusions || !watermark_scan.is_empty() {
-    let texts = grid_rebuild::rebuild_pages_filtered(
+  //
+  // Only a filtered run materializes new page strings; the common path borrows
+  // the cached markdowns instead of deep-cloning the whole document
+  // (docs/design/00026 P0-2).
+  let filtered = if has_exclusions || !watermark_scan.is_empty() {
+    let tick_fn = |done: u32, total: u32| run.tick("rebuild", done, total);
+    let tick: Option<&dyn Fn(u32, u32)> = if run.progress.is_some() {
+      Some(&tick_fn)
+    } else {
+      None
+    };
+    Some(grid_rebuild::rebuild_pages_filtered(
       &ext.page_markdowns,
       &ext.line_meta,
       &ext.items,
+      &ext.item_ranges,
       &ext.pages_with_tables,
       &ext.needs_ocr_flags,
       exclusions,
       &watermark_scan,
       text_separator,
-    );
-    (
-      texts.iter().map(|t| t.markdown.clone()).collect::<Vec<_>>(),
-      texts
-        .iter()
-        .map(|t| t.line_meta.clone().unwrap_or_default())
-        .collect::<Vec<_>>(),
-    )
+      tick,
+    ))
   } else {
-    (ext.page_markdowns.clone(), ext.line_meta.clone())
+    None
   };
+  if run.cancelled() {
+    return Ok(None);
+  }
+  let owned: Option<(Vec<String>, Vec<Vec<grid_rebuild::LineMeta>>)> =
+    filtered.as_ref().map(|texts| {
+      (
+        texts.iter().map(|t| t.markdown.clone()).collect(),
+        texts
+          .iter()
+          .map(|t| t.line_meta.clone().unwrap_or_default())
+          .collect(),
+      )
+    });
+  drop(filtered);
+  let (pages, metas): (&[String], &[Vec<grid_rebuild::LineMeta>]) = match owned.as_ref() {
+    Some((pages, metas)) => (pages.as_slice(), metas.as_slice()),
+    None => (ext.page_markdowns.as_slice(), ext.line_meta.as_slice()),
+  };
+
   // Paragraph policy: a pure post-process on the per-page markdowns.
+  run.tick("paragraph", 0, 0);
+  let paragraph_started = Instant::now();
   let page_markdowns = paragraph::apply(
-    &page_markdowns,
-    Some(&line_meta),
+    pages,
+    Some(metas),
     &ext.pages_with_tables,
     &ext.pages_with_columns,
     paragraph_mode,
   );
   let markdown = grid_rebuild::rebuild_document_for_pages(&page_markdowns, &target_pages);
+  let mut timings = ext.timings;
+  timings.paragraph_ms = paragraph_started.elapsed().as_millis() as u64;
+  if run.cancelled() {
+    return Ok(None);
+  }
 
-  Ok(ConvertResult {
+  Ok(Some(ConvertResult {
     info,
     markdown,
     processing_time_ms: start.elapsed().as_millis() as u64,
     skipped_pages,
     failed_pages: Vec::new(),
     ocr_confidence: None,
-  })
+    stage_timings: Some(timings),
+  }))
 }
 
 /// Persist markdown content to an arbitrary user-chosen path.

@@ -184,6 +184,7 @@ const DIRTY_LABELS = {
   stripWatermark: "settings.stripWatermark",
   watermarkKeywords: "settings.watermarkKeywords",
   cacheExtracted: "settings.cacheExtracted",
+  singlePass: "settings.singlePass",
   excelTablesOnly: "settings.excelTablesOnly",
   stripMdSyntax: "settings.stripMdSyntax",
   writeNumeric: "settings.writeNumeric",
@@ -219,7 +220,7 @@ const SECTION_FIELDS: Partial<Record<SettingsSection, DirtyField[]>> = {
   ],
   snip: ["hotkey", "snipPopup", "snipAutoCopy"],
   textSep: ["paragraphMode", "textSeparator", "stripWatermark", "watermarkKeywords"],
-  draw: ["cacheExtracted"],
+  draw: ["cacheExtracted", "singlePass"],
   excel: ["excelTablesOnly", "stripMdSyntax", "writeNumeric"],
   threads: ["maxConcurrent", "localOcrThreads"],
   appearance: ["glassBlur", "mainOpacity", "snipOpacity", "tray"],
@@ -267,6 +268,8 @@ export function SettingsView() {
   const [maxConcurrent, setMaxConcurrent] = useState(1);
   const [localOcrThreads, setLocalOcrThreads] = useState(0);
   const [cacheExtracted, setCacheExtracted] = useState(true);
+  /** Single-pass PDF extraction (00026 P1): on by default, off = exact two-pass. */
+  const [singlePass, setSinglePass] = useState(true);
   const [excelTablesOnly, setExcelTablesOnly] = useState(true);
   const [screenshotHotkey, setScreenshotHotkey] = useState("");
   const [ocrModelSize, setOcrModelSize] = useState<OcrModelSize>("small");
@@ -330,6 +333,7 @@ export function SettingsView() {
         setMaxConcurrent(clampThread(settings.maxConcurrent));
         setLocalOcrThreads(settings.localOcrThreads ?? 0);
         setCacheExtracted(settings.cacheExtractedText);
+        setSinglePass(settings.singlePassExtraction);
         setExcelTablesOnly(settings.excelTablesOnly);
         setScreenshotHotkey(settings.screenshotHotkey ?? "");
         setOcrModelSize(settings.ocrModelSize ?? "small");
@@ -417,6 +421,7 @@ export function SettingsView() {
         Number.isFinite(localOcrThreads) ? localOcrThreads : 0,
       ),
       cacheExtractedText: cacheExtracted,
+      singlePassExtraction: singlePass,
       excelTablesOnly,
       ocrMode,
       screenshotHotkey: screenshotHotkey.trim() || null,
@@ -933,6 +938,11 @@ export function SettingsView() {
                   onChange={(v) => {
                     setCacheExtracted(v);
                     markDirty("cacheExtracted");
+                  }}
+                  singlePass={singlePass}
+                  onSinglePassChange={(v) => {
+                    setSinglePass(v);
+                    markDirty("singlePass");
                   }}
                   disabled={loading}
                 />
@@ -2714,10 +2724,14 @@ function HotkeyInput({
 function DrawSettingsPanel({
   value,
   onChange,
+  singlePass,
+  onSinglePassChange,
   disabled,
 }: {
   value: boolean;
   onChange: (v: boolean) => void;
+  singlePass: boolean;
+  onSinglePassChange: (v: boolean) => void;
   disabled?: boolean;
 }) {
   const { t } = useI18n();
@@ -2731,6 +2745,16 @@ function DrawSettingsPanel({
         <Switch
           checked={value}
           onCheckedChange={onChange}
+          disabled={disabled}
+        />
+      </SettingRow>
+      <SettingRow
+        label={t("settings.singlePass")}
+        description={t("settings.singlePassDesc")}
+      >
+        <Switch
+          checked={singlePass}
+          onCheckedChange={onSinglePassChange}
           disabled={disabled}
         />
       </SettingRow>

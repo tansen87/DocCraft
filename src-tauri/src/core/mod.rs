@@ -3,6 +3,8 @@ pub mod convert;
 pub mod extract_cache;
 pub mod grid_rebuild;
 pub mod layout;
+pub mod layout_probe;
+pub mod par;
 pub mod line_draw;
 pub mod md_to_xlsx;
 pub mod memory;

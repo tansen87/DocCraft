@@ -1,10 +1,13 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+﻿use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use pdf_inspector::{PdfError, TextItem};
 
 use crate::core::grid_rebuild;
 use crate::core::grid_rebuild::LineMeta;
+use crate::core::layout_probe;
+use crate::models::StageTimings;
 
 /// The reusable result of a full-document extraction.
 #[derive(Debug, Clone)]
@@ -16,7 +19,7 @@ pub struct FullExtraction {
   /// from items, i.e. table pages / OCR pages). Feeds the paragraph-join
   /// policy (`core/paragraph.rs`) so switching the policy never re-decodes.
   pub line_meta: Vec<Vec<LineMeta>>,
-  /// Per-page `needs_ocr` flags from pdf-inspector, in document order.
+  /// Per-page `needs_ocr` flags, in document order.
   pub needs_ocr_flags: Vec<bool>,
   /// 1-indexed pages where tables were detected.
   pub pages_with_tables: Vec<u32>,
@@ -24,8 +27,12 @@ pub struct FullExtraction {
   pub pages_with_columns: Vec<u32>,
   /// True if any page has tables or columns.
   pub is_complex: bool,
-  /// Positioned text items used by line-draw table extraction.
+  /// Positioned text items used by line-draw table extraction. Sorted by page.
   pub items: Vec<TextItem>,
+  /// Per-page `[start, end)` ranges into `items`, indexed by `page - 1`
+  /// ([`grid_rebuild::page_ranges`]). Lets every per-page pass touch only its
+  /// own items instead of scanning the whole document (docs/design/00026).
+  pub item_ranges: Vec<(u32, u32)>,
 }
 
 impl FullExtraction {
@@ -52,9 +59,67 @@ impl FullExtraction {
   }
 }
 
-/// Extractions larger than this are still usable for the current operation but
-/// are not retained in the single cache slot (docs/design/00024 §5.5).
-pub const EXTRACT_CACHE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
+/// Floor of the retention budget: below one document's worth of items the cache
+/// would evict on every conversion (docs/design/00024 §5.5).
+pub const EXTRACT_CACHE_BUDGET_MIN_BYTES: usize = 128 * 1024 * 1024;
+/// Ceiling of the retention budget: beyond this a single cached document starts
+/// to crowd out the OCR engines and the webview (docs/design/00026 P1-7).
+pub const EXTRACT_CACHE_BUDGET_MAX_BYTES: usize = 512 * 1024 * 1024;
+
+/// Free physical memory, or `None` when the platform call is unavailable.
+#[cfg(target_os = "windows")]
+fn available_physical_bytes() -> Option<u64> {
+  use windows_sys::Win32::System::SystemInformation::{MEMORYSTATUSEX, GlobalMemoryStatusEx};
+  let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+  status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+  let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+  (ok != 0).then_some(status.ullAvailPhys)
+}
+
+#[cfg(target_os = "linux")]
+fn available_physical_bytes() -> Option<u64> {
+  let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+  let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
+  let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+  Some(kb * 1024)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn available_physical_bytes() -> Option<u64> {
+  None
+}
+
+/// Retention budget for one cached document: a quarter of the free physical
+/// memory, clamped to [128 MB, 512 MB] (docs/design/00026 P1-7).
+///
+/// The old flat 128 MB cap meant a large document was never retained, so every
+/// parameter change re-decoded the whole file.
+pub fn cache_budget_bytes() -> usize {
+  match available_physical_bytes() {
+    Some(available) => ((available / 4) as usize)
+      .clamp(EXTRACT_CACHE_BUDGET_MIN_BYTES, EXTRACT_CACHE_BUDGET_MAX_BYTES),
+    None => EXTRACT_CACHE_BUDGET_MIN_BYTES,
+  }
+}
+
+/// Bytes of the document the cache last refused (0 = nothing refused). Surfaced
+/// so the UI can explain "this document is too large to cache, the next
+/// conversion will parse it again".
+static LAST_SKIPPED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Why the last extraction was not retained, in user-facing form.
+pub fn last_eviction_reason() -> Option<String> {
+  let bytes = LAST_SKIPPED_BYTES.load(Ordering::SeqCst);
+  if bytes == 0 {
+    return None;
+  }
+  let budget = cache_budget_bytes();
+  Some(format!(
+    "{} MB exceeds the {} MB cache budget",
+    bytes / (1024 * 1024),
+    budget / (1024 * 1024)
+  ))
+}
 
 /// Full-document extraction cache: a single slot holds the decoded document
 /// for the currently open PDF.
@@ -73,7 +138,14 @@ pub const EXTRACT_CACHE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 struct CacheEntry {
   path: String,
   separator: String,
+  /// Whether the entry was produced with the single-pass path allowed
+  /// (docs/design/00026 P1). Part of the key so toggling the setting re-extracts
+  /// instead of serving a document decoded under different assumptions.
+  single_pass: bool,
   extraction: Arc<FullExtraction>,
+  /// Stage timings of the extraction that filled this slot, reported again for
+  /// cache hits so a conversion always carries a timing breakdown.
+  timings: StageTimings,
 }
 
 static CACHE: Mutex<Option<CacheEntry>> = Mutex::new(None);
@@ -82,9 +154,9 @@ static CACHE: Mutex<Option<CacheEntry>> = Mutex::new(None);
 /// result back to the cache when the generation it started under still holds.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Whether the extraction fits the retention budget (docs/design/00024 §5.5).
+/// Whether the extraction fits the retention budget (docs/design/00026 P1-7).
 fn cacheable(extraction: &FullExtraction) -> bool {
-  extraction.approx_bytes() <= EXTRACT_CACHE_BUDGET_BYTES
+  extraction.approx_bytes() <= cache_budget_bytes()
 }
 
 /// Drop the cached extraction (whatever file it belongs to) and invalidate any
@@ -124,13 +196,35 @@ pub fn release(path: Option<&str>) {
 /// `separator` (the "text separator" setting) is baked into the per-page
 /// markdown, so the cache is keyed by path + separator: a change of separator
 /// re-extracts the document instead of serving stale joins.
+/// Convenience wrapper for callers that want the default behaviour: no known
+/// page count, legacy two-pass output, no progress callback.
+#[allow(dead_code)]
 pub fn cached_extraction(
   path: &str,
   use_cache: bool,
   separator: &str,
-) -> Result<Arc<FullExtraction>, PdfError> {
+) -> Result<Extraction, PdfError> {
+  cached_extraction_with(path, use_cache, separator, None, false, None)
+}
+
+/// [`cached_extraction`] with the single-pass switch, a known page count (from
+/// detection, so the extra decode is not needed) and an optional stage progress
+/// callback `(stage, current_pages, total_pages)`; the stage name is one of
+/// `read`, `items`, `markdown`, `rebuild` (docs/design/00026 P0-3 / P1).
+pub fn cached_extraction_with(
+  path: &str,
+  use_cache: bool,
+  separator: &str,
+  page_count: Option<u32>,
+  single_pass: bool,
+  progress: Option<&dyn Fn(&'static str, u32, u32)>,
+) -> Result<Extraction, PdfError> {
   if !use_cache {
-    return extract_fresh(path, separator).map(Arc::new);
+    let (data, timings) = extract_fresh(path, separator, page_count, single_pass, progress)?;
+    return Ok(Extraction {
+      data: Arc::new(data),
+      timings,
+    });
   }
 
   let generation = GENERATION.load(Ordering::SeqCst);
@@ -139,8 +233,13 @@ pub fn cached_extraction(
   {
     let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(entry) = guard.as_ref() {
-      if entry.path == path && entry.separator == separator {
-        return Ok(Arc::clone(&entry.extraction));
+      if entry.path == path && entry.separator == separator && entry.single_pass == single_pass {
+        let mut timings = entry.timings;
+        timings.cached = true;
+        return Ok(Extraction {
+          data: Arc::clone(&entry.extraction),
+          timings,
+        });
       }
     }
   }
@@ -151,24 +250,48 @@ pub fn cached_extraction(
   drop(old);
 
   // 3) Decode outside the lock so concurrent batch jobs are not serialized.
-  let extraction = Arc::new(extract_fresh(path, separator)?);
+  let (extraction, timings) = extract_fresh(path, separator, page_count, single_pass, progress)?;
+  let extraction = Arc::new(extraction);
 
   // 4) Only publish when nothing cleared/released the cache meanwhile and the
   //    document fits the retention budget.
-  if cacheable(&extraction) && GENERATION.load(Ordering::SeqCst) == generation {
+  let fits = cacheable(&extraction);
+  LAST_SKIPPED_BYTES.store(
+    if fits { 0 } else { extraction.approx_bytes() as u64 },
+    Ordering::SeqCst,
+  );
+  if fits && GENERATION.load(Ordering::SeqCst) == generation {
     let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if GENERATION.load(Ordering::SeqCst) == generation {
       let previous = guard.take();
       *guard = Some(CacheEntry {
         path: path.to_string(),
         separator: separator.to_string(),
+        single_pass,
         extraction: Arc::clone(&extraction),
+        timings,
       });
       drop(guard);
       drop(previous);
     }
   }
-  Ok(extraction)
+  Ok(Extraction {
+    data: extraction,
+    timings,
+  })
+}
+
+/// A decoded document plus the stage timings of the decode behind it.
+pub struct Extraction {
+  pub data: Arc<FullExtraction>,
+  pub timings: StageTimings,
+}
+
+impl std::ops::Deref for Extraction {
+  type Target = FullExtraction;
+  fn deref(&self) -> &FullExtraction {
+    &self.data
+  }
 }
 
 /// Shared handle to the cached extraction for `path` without decoding
@@ -181,29 +304,162 @@ pub fn peek_extraction(path: &str) -> Option<Arc<FullExtraction>> {
     .map(|entry| Arc::clone(&entry.extraction))
 }
 
-fn extract_fresh(path: &str, separator: &str) -> Result<FullExtraction, PdfError> {
-  // Read the file once and hand the same buffer to both pdf-inspector passes
+/// Decode the document and rebuild every page, recording per-stage timings so a
+/// slow document can be diagnosed without a profiler (docs/design/00026 P0-3).
+///
+/// With `single_pass` on (docs/design/00026 P1) the expensive upstream markdown
+/// pass only runs for the pages that cannot be reproduced from items: table
+/// pages and pages whose text decodes to garbage. A plain prose document
+/// therefore decodes exactly once instead of twice; a document with no such
+/// pages never runs the markdown pass at all.
+///
+/// `items` is sorted by page here, which is what makes `item_ranges` (and thus
+/// every per-page pass) a plain slice instead of a document-wide scan.
+fn extract_fresh(
+  path: &str,
+  separator: &str,
+  page_count: Option<u32>,
+  single_pass: bool,
+  progress: Option<&dyn Fn(&'static str, u32, u32)>,
+) -> Result<(FullExtraction, StageTimings), PdfError> {
+  let mut timings = StageTimings::default();
+  let tick = |stage: &'static str| {
+    if let Some(progress) = progress {
+      progress(stage, 0, 0);
+    }
+  };
+
+  // Read the file once and hand the same buffer to every pdf-inspector pass
   // (instead of letting each pass load its own copy of the whole document).
+  let started = Instant::now();
   let buffer = std::fs::read(path)?;
+  timings.read_ms = started.elapsed().as_millis() as u64;
+
+  tick("items");
+  let started = Instant::now();
+  let mut items = pdf_inspector::extract_text_with_positions_mem(&buffer)?;
+  items.sort_by_key(|it| it.page);
+  timings.items_ms = started.elapsed().as_millis() as u64;
+
+  let page_count = match page_count {
+    Some(count) if count > 0 => count,
+    // No page count from detection: the detector only scans content, which is
+    // far cheaper than a full extraction, and items alone cannot see trailing
+    // blank pages.
+    _ => pdf_inspector::detect_pdf_mem(&buffer)
+      .map(|det| det.page_count)
+      .unwrap_or_else(|_| items.iter().map(|it| it.page).max().unwrap_or(0)),
+  };
+  let ranges = grid_rebuild::page_ranges(&items, page_count);
+
+  // Pages whose upstream markdown must be kept verbatim (tables, garbled text)
+  // and pages whose paragraph joining must respect column boundaries. One
+  // sharded pass over the items yields both (docs/design/00026 P2-10).
+  let signals = layout_probe::analyze(&items, &ranges, page_count);
+  let upstream_pages: Vec<u32> = if single_pass {
+    signals
+      .iter()
+      .enumerate()
+      .filter(|(_, signal)| signal.table || signal.garbled)
+      .map(|(index, _)| index as u32 + 1)
+      .collect()
+  } else {
+    Vec::new()
+  };
+  let column_pages: Vec<u32> = signals
+    .iter()
+    .enumerate()
+    .filter(|(_, signal)| signal.columns)
+    .map(|(index, _)| index as u32 + 1)
+    .collect();
+
+  if single_pass {
+    tick("rebuild");
+    let rebuild_started = Instant::now();
+    let rebuilt = grid_rebuild::rebuild_document_from_items(&items, &ranges, page_count, separator);
+    timings.rebuild_ms = rebuild_started.elapsed().as_millis() as u64;
+    let mut markdowns = rebuilt.markdowns;
+    let mut line_meta = rebuilt.line_meta;
+    let mut needs_ocr_flags = rebuilt.needs_ocr_flags;
+    let mut pages_with_tables = Vec::new();
+    let mut pages_with_columns = column_pages;
+
+    if !upstream_pages.is_empty() {
+      // Only the pages that need pdf-inspector's own markdown are handed to it;
+      // the page filter keeps the content streams of every other page out of
+      // this (much cheaper) second decode.
+      tick("markdown");
+      let markdown_started = Instant::now();
+      let zero_based: Vec<u32> = upstream_pages.iter().map(|page| page - 1).collect();
+      let upstream = pdf_inspector::extract_pages_markdown_mem(&buffer, Some(&zero_based))?;
+      timings.markdown_ms = markdown_started.elapsed().as_millis() as u64;
+      for page in &upstream.pages {
+        let index = page.page as usize;
+        if index >= markdowns.len() {
+          continue;
+        }
+        markdowns[index] = page.markdown.clone();
+        line_meta[index] = Vec::new();
+        needs_ocr_flags[index] = page.needs_ocr;
+      }
+      pages_with_tables = upstream.pages_with_tables;
+      pages_with_columns.extend(upstream.pages_with_columns);
+    }
+    pages_with_columns.sort_unstable();
+    pages_with_columns.dedup();
+    let is_complex = !pages_with_tables.is_empty() || !pages_with_columns.is_empty();
+    return Ok((
+      FullExtraction {
+        page_markdowns: markdowns,
+        line_meta,
+        needs_ocr_flags,
+        pages_with_tables,
+        pages_with_columns,
+        is_complex,
+        items,
+        item_ranges: ranges,
+      },
+      timings,
+    ));
+  }
+
+  // Legacy two-pass path: full per-page markdown, then per-page rebuild. Kept
+  // as the exact-output fallback (`singlePassExtraction` off).
+  tick("markdown");
+  let started = Instant::now();
   let pages = pdf_inspector::extract_pages_markdown_mem(&buffer, None)?;
-  let items = pdf_inspector::extract_text_with_positions_mem(&buffer)?;
-  let page_texts =
-    grid_rebuild::rebuild_pages(&pages.pages, &items, &pages.pages_with_tables, separator);
+  timings.markdown_ms = started.elapsed().as_millis() as u64;
+
+  tick("rebuild");
+  let started = Instant::now();
+  let page_texts = grid_rebuild::rebuild_pages(
+    &pages.pages,
+    &items,
+    &ranges,
+    &pages.pages_with_tables,
+    separator,
+  );
+  timings.rebuild_ms = started.elapsed().as_millis() as u64;
+
   let mut page_markdowns = Vec::with_capacity(page_texts.len());
   let mut line_meta = Vec::with_capacity(page_texts.len());
   for text in page_texts {
     page_markdowns.push(text.markdown);
     line_meta.push(text.line_meta.unwrap_or_default());
   }
-  Ok(FullExtraction {
-    page_markdowns,
-    line_meta,
-    needs_ocr_flags: pages.pages.iter().map(|p| p.needs_ocr).collect(),
-    pages_with_tables: pages.pages_with_tables,
-    pages_with_columns: pages.pages_with_columns,
-    is_complex: pages.is_complex,
-    items,
-  })
+  Ok((
+    FullExtraction {
+      page_markdowns,
+      line_meta,
+      needs_ocr_flags: pages.pages.iter().map(|p| p.needs_ocr).collect(),
+      pages_with_tables: pages.pages_with_tables,
+      pages_with_columns: pages.pages_with_columns,
+      is_complex: pages.is_complex,
+      items,
+      item_ranges: ranges,
+    },
+    timings,
+  ))
 }
 
 #[cfg(test)]
@@ -251,6 +507,7 @@ mod tests {
       pages_with_columns: Vec::new(),
       is_complex: false,
       items: vec![item("hello")],
+      item_ranges: vec![(0, 1)],
     })
   }
 
@@ -264,7 +521,9 @@ mod tests {
     *CACHE.lock().unwrap() = Some(CacheEntry {
       path: "/a.pdf".to_string(),
       separator: " ".to_string(),
+      single_pass: false,
       extraction: extraction(),
+      timings: StageTimings::default(),
     });
     release(Some("/b.pdf"));
     assert!(peek_extraction("/a.pdf").is_some());
@@ -280,7 +539,9 @@ mod tests {
     *CACHE.lock().unwrap() = Some(CacheEntry {
       path: "/a.pdf".to_string(),
       separator: " ".to_string(),
+      single_pass: false,
       extraction: extraction(),
+      timings: StageTimings::default(),
     });
     clear();
     assert!(peek_extraction("/a.pdf").is_none());
@@ -293,5 +554,12 @@ mod tests {
     let bytes = ext.approx_bytes();
     assert!(bytes >= std::mem::size_of::<TextItem>());
     assert!(bytes >= "hello".len());
+  }
+
+  #[test]
+  fn cache_budget_stays_inside_its_bounds() {
+    let budget = cache_budget_bytes();
+    assert!(budget >= EXTRACT_CACHE_BUDGET_MIN_BYTES);
+    assert!(budget <= EXTRACT_CACHE_BUDGET_MAX_BYTES);
   }
 }

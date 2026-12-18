@@ -39,16 +39,34 @@ export const detectPdf = (path: string) =>
 export const releasePdfCache = (path?: string) =>
   invoke<void>("release_pdf_cache", { path: path ?? null });
 
+/**
+ * Why the last extraction was not cached (00026 P1-7), or `null` when it was.
+ * Lets the UI warn that the next conversion will parse the file again.
+ */
+export const cacheEvictionReason = () =>
+  invoke<string | null>("extract_cache_eviction_reason");
+
+/** Convert locally. Resolves to `null` when the job was cancelled (00026). */
 export const convertPdf = (
   path: string,
   pageRange?: string,
   exclusions?: ExcludeRegions | null,
+  jobId?: string,
 ) =>
-  invoke<ConvertResult>("convert_pdf", {
+  invoke<ConvertResult | null>("convert_pdf", {
     path,
     pageRange: pageRange ?? null,
     exclusions: exclusions ?? null,
+    jobId: jobId ?? null,
   });
+
+/**
+ * Ask the backend to stop the conversion started with `jobId`. It stops at its
+ * next checkpoint (pdf-inspector's decode itself cannot be interrupted), then
+ * `convertPdf` resolves to `null`.
+ */
+export const convertCancel = (jobId: string) =>
+  invoke<void>("convert_cancel", { jobId });
 
 /** Begin a hybrid session: text pages extracted once, kept on the backend. */
 export const startHybridSession = (

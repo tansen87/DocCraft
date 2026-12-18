@@ -86,6 +86,32 @@ pub struct ConvertResult {
   /// disabled), since those paths expose no meaningful confidence score.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub ocr_confidence: Option<f32>,
+  /// Per-stage timing breakdown of this conversion (docs/design/00026 P0-3).
+  /// Shown in the developer/log area so a slow document can be diagnosed.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub stage_timings: Option<StageTimings>,
+}
+
+/// Wall-clock cost of each conversion stage, in milliseconds.
+///
+/// `cached` marks a conversion served from the in-process extraction cache:
+/// the read/markdown/items/rebuild numbers are then the timings of the
+/// extraction that filled the cache, not of this call.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageTimings {
+  /// Reading the file into memory.
+  pub read_ms: u64,
+  /// pdf-inspector markdown pass (tables/headings), a full document decode.
+  pub markdown_ms: u64,
+  /// pdf-inspector positioned-items pass, a second full document decode.
+  pub items_ms: u64,
+  /// Per-page line rebuild from items.
+  pub rebuild_ms: u64,
+  /// Paragraph policy + document assembly.
+  pub paragraph_ms: u64,
+  #[serde(default)]
+  pub cached: bool,
 }
 
 impl From<&PdfProcessResult> for ConvertResult {
@@ -97,6 +123,7 @@ impl From<&PdfProcessResult> for ConvertResult {
       skipped_pages: Vec::new(),
       failed_pages: Vec::new(),
       ocr_confidence: None,
+      stage_timings: None,
     }
   }
 }
@@ -387,6 +414,12 @@ pub struct AppSettings {
   /// off for very large documents.
   #[serde(default = "default_true")]
   pub cache_extracted_text: bool,
+  /// Single-pass extraction (docs/design/00026 P1): decode the document once and
+  /// rebuild text pages from positioned items, running pdf-inspector's markdown
+  /// pass only for table / unreadable-text pages. Roughly halves the cost of a
+  /// large text PDF. Turn it off to fall back to the exact two-pass path.
+  #[serde(default = "default_true")]
+  pub single_pass_extraction: bool,
   /// Only export the GFM tables when converting Markdown to Excel. When
   /// `false`, the whole document content (tables and plain text) is written
   /// into the workbook.
@@ -950,6 +983,7 @@ impl Default for AppSettings {
     Self {
       max_concurrent: 1,
       cache_extracted_text: true,
+      single_pass_extraction: true,
       excel_tables_only: false,
       ocr_mode: OcrMode::default(),
       screenshot_hotkey: default_screenshot_hotkey(),

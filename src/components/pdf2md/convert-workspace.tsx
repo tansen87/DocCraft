@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
+import { confirm, save } from "@tauri-apps/plugin-dialog";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 
 import { ConvertToolbar } from "./convert-toolbar";
@@ -22,6 +23,8 @@ import {
 import { cn } from "@/lib/utils";
 import { engineForMode, recordUsage } from "@/lib/usage";
 import {
+  cacheEvictionReason,
+  convertCancel,
   convertPdf,
   detectPdf,
   exportMarkdown,
@@ -31,6 +34,7 @@ import {
 } from "@/lib/ipc";
 import type {
   ActivityProgress,
+  ConvertProgressEvent,
   ConvertResult,
   DetectResult,
   ExcludeRect,
@@ -87,6 +91,12 @@ function parsePageRange(spec: string, pageCount: number): number[] | null {
   if (pages.size === 0) return null;
   return [...pages].sort((a, b) => a - b);
 }
+
+/**
+ * Pages above this threshold warn before a forced-OCR conversion, because
+ * force modes render and OCR every page (docs/design/00026 P0-4).
+ */
+const LARGE_DOC_PAGES = 800;
 
 export function ConvertWorkspace({
   filePath,
@@ -152,10 +162,44 @@ export function ConvertWorkspace({
     seq: number;
   } | null>(null);
   const markdownJumpSeqRef = useRef(0);
+  /** Backend reason the last extraction was too large to cache (00026 P1-7). */
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  /** Job id of the in-flight local conversion (soft cancel + progress tag). */
+  const jobRef = useRef<string | null>(null);
 
   const busy = detecting || converting;
+
+  // Parse progress from the backend (`convert://progress`), filtered to the job
+  // this workspace started so a batch run cannot overwrite the label.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<ConvertProgressEvent>("convert://progress", (event) => {
+      const job = jobRef.current;
+      if (!job || event.payload.jobId !== job) return;
+      const total = event.payload.total || undefined;
+      const current = event.payload.current || undefined;
+      setActivity({
+        phase: "parse",
+        stage: event.payload.stage,
+        current,
+        total,
+      });
+    }).then((off) => {
+      unlisten = off;
+    });
+    return () => unlisten?.();
+  }, []);
+
+  // Removing the file (or switching documents) while a conversion runs cancels
+  // it first, so the blocking decode does not keep a dead job alive.
+  useEffect(() => {
+    return () => {
+      const job = jobRef.current;
+      if (job) void convertCancel(job).catch(() => {});
+    };
+  }, [filePath]);
 
   // Load page dimensions when entering draw mode.
   // The page is rendered full-bleed inside DrawTablePanel at exactly this size
@@ -365,6 +409,7 @@ export function ConvertWorkspace({
   const handleConvert = useCallback(async () => {
     if (!filePath) return;
     setConverting(true);
+    setActivity({ phase: "parse" });
     try {
       // A page range restarts conversion for only the selected pages. Empty
       // range (null) keeps the current whole-document behaviour.
@@ -384,6 +429,22 @@ export function ConvertWorkspace({
           ? Array.from({ length: detect.pageCount }, (_, i) => i + 1)
           : needOcr;
       const rangeSpec = range ? pageRange : undefined;
+      const docPages = range ? range.length : (detect?.pageCount ?? 0);
+      // Force OCR renders + recognizes every page: confirm before committing a
+      // large document to a run that can take much longer than a text convert.
+      if (
+        settings.ocrMode !== "disabled" &&
+        isForce &&
+        docPages > LARGE_DOC_PAGES
+      ) {
+        const proceed = await confirm(t("confirm.largeOcrConvert", { pages: docPages }), {
+          title: t("confirm.largeOcrTitle"),
+          kind: "warning",
+        });
+        if (!proceed) return;
+      }
+      const jobId = crypto.randomUUID();
+      jobRef.current = jobId;
       const r =
         settings.ocrMode !== "disabled"
           ? await convertWithOcr(
@@ -394,10 +455,22 @@ export function ConvertWorkspace({
               rangeSpec,
               exclusionSpec,
             )
-          : await convertPdf(filePath, rangeSpec, exclusionSpec);
+          : await convertPdf(filePath, rangeSpec, exclusionSpec, jobId);
+      if (!r) {
+        // Soft-cancelled: keep the previous result on screen.
+        toast.info(t("toast.convertCancelled"));
+        return;
+      }
       setResult(r);
       setDetect(r);
       onConverted?.(r);
+      void cacheEvictionReason()
+        .then((reason) => setCacheNotice(reason))
+        .catch(() => setCacheNotice(null));
+      if (r.stageTimings) {
+        // Stage breakdown for diagnosing a slow document (00026 P0-3).
+        console.info("[convert] stage timings (ms)", r.stageTimings);
+      }
       const engine = engineForMode(settings.ocrMode);
       recordUsage({
         kind: "pdf",
@@ -411,6 +484,7 @@ export function ConvertWorkspace({
     } catch (e) {
       toast.error(t("toast.convertFailed"), { description: String(e) });
     } finally {
+      jobRef.current = null;
       setConverting(false);
       setActivity(null);
     }
@@ -579,6 +653,30 @@ export function ConvertWorkspace({
         onPageClick: jumpToPage,
       });
     }
+    // Slow conversion: surface the stage breakdown so a huge document is not a
+    // black box (00026 P0-3).
+    const timings = result?.stageTimings;
+    if (!drawMode && timings && (result?.processingTimeMs ?? 0) > 10_000) {
+      const seconds = ((result?.processingTimeMs ?? 0) / 1000).toFixed(1);
+      const decode = ((timings.readMs + timings.markdownMs + timings.itemsMs) / 1000).toFixed(1);
+      const rebuild = (timings.rebuildMs / 1000).toFixed(1);
+      list.push({
+        id: "slow-convert",
+        level: "info",
+        text:
+          t("notice.slowConvert", { seconds, decode, rebuild }) +
+          (timings.cached ? t("notice.cachedSuffix") : ""),
+      });
+    }
+    // Document too large for the retention budget: the next conversion will
+    // re-parse it (00026 P1-7).
+    if (!drawMode && result && cacheNotice) {
+      list.push({
+        id: "cache-too-large",
+        level: "warning",
+        text: `${t("notice.cacheTooLarge")} ${cacheNotice}`,
+      });
+    }
     // Local OCR with a low average confidence: flag the whole conversion so
     // the user knows the recognized text may need review.
     if (
@@ -613,7 +711,7 @@ export function ConvertWorkspace({
       });
     }
     return list;
-  }, [result, detect, drawMode, t, jumpToPage]);
+  }, [result, detect, drawMode, t, jumpToPage, cacheNotice]);
 
   return (
     <>

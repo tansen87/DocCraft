@@ -128,22 +128,111 @@ fn release_pdf_cache(path: Option<String>) {
   core::extract_cache::release(path.as_deref());
 }
 
+/// Why the last extraction was not kept in cache (docs/design/00026 P1-7), so
+/// the UI can explain that the next conversion will parse the file again.
+#[tauri::command]
+fn extract_cache_eviction_reason() -> Option<String> {
+  core::extract_cache::last_eviction_reason()
+}
+
+/// Cooperative cancel tokens for in-flight conversions, keyed by the
+/// frontend's per-conversion job id (docs/design/00026 P0-3).
+///
+/// The token only flips a flag: pdf-inspector's own decode cannot be
+/// interrupted, so a cancel during decoding takes effect as soon as that stage
+/// returns. Everything after it (per-page rebuild, paragraph pass) stops at the
+/// next check.
+#[derive(Default, Clone)]
+pub struct ConvertCancel(pub std::sync::Arc<Mutex<std::collections::HashSet<String>>>);
+
+impl ConvertCancel {
+  fn is_cancelled(&self, job_id: &str) -> bool {
+    self
+      .0
+      .lock()
+      .map(|set| set.contains(job_id))
+      .unwrap_or(false)
+  }
+
+  fn finish(&self, job_id: &str) {
+    if let Ok(mut set) = self.0.lock() {
+      set.remove(job_id);
+    }
+  }
+}
+
+/// Request cancellation of a conversion started with the same `job_id`. Returns
+/// immediately; the conversion stops at its next checkpoint and resolves to
+/// `null`.
+#[tauri::command]
+fn convert_cancel(state: tauri::State<'_, ConvertCancel>, job_id: String) {
+  if let Ok(mut set) = state.0.lock() {
+    set.insert(job_id);
+  }
+}
+
 /// Convert a PDF to Markdown locally via pdf-inspector.
+///
+/// `job_id` (optional) enables soft cancel through [`convert_cancel`] and tags
+/// the `convert://progress` events (`{ jobId, stage, current, total }`) that
+/// drive the status bar's parse progress. A cancelled conversion resolves to
+/// `None`.
 #[tauri::command]
 async fn convert_pdf(
   app: tauri::AppHandle,
+  state: tauri::State<'_, ConvertCancel>,
   path: String,
   page_range: Option<String>,
   exclusions: Option<ExcludeRegions>,
-) -> Result<ConvertResult, String> {
+  job_id: Option<String>,
+) -> Result<Option<ConvertResult>, String> {
   let settings = core::settings::get_app_settings(&app)?;
   let use_cache = settings.cache_extracted_text;
   let text_separator = settings.text_separator;
   let paragraph_mode = settings.paragraph_mode;
   let strip_watermark = settings.strip_watermark;
   let watermark_keywords = settings.watermark_keywords;
+  let single_pass = settings.single_pass_extraction;
+  let job = job_id.unwrap_or_default();
+  let control = ConvertCancel(state.0.clone());
+  // A token from an earlier run of the same job id (batch "stop" re-queues an
+  // item under its own id) must not cancel this fresh run.
+  control.finish(&job);
   tauri::async_runtime::spawn_blocking(move || {
-    core::convert::convert_pdf(
+    let cancel_scope = job.clone();
+    let cancel_control = control.clone();
+    let cancel_flag_control = control.clone();
+    let cancel = move || cancel_flag_control.is_cancelled(&cancel_scope);
+    let last_emit = std::cell::Cell::new(
+      std::time::Instant::now() - std::time::Duration::from_millis(500),
+    );
+    let progress = {
+      let app = app.clone();
+      let job = job.clone();
+      move |stage: &'static str, current: u32, total: u32| {
+        // Stage markers always pass; per-page ticks are throttled to ~10/s so a
+        // 3000-page rebuild does not flood the IPC bridge.
+        let now = std::time::Instant::now();
+        if current > 0 && now.duration_since(last_emit.get()).as_millis() < 100 {
+          return;
+        }
+        last_emit.set(now);
+        let _ = app.emit(
+          "convert://progress",
+          serde_json::json!({
+            "jobId": job,
+            "stage": stage,
+            "current": current,
+            "total": total,
+          }),
+        );
+      }
+    };
+    let run = core::convert::ConvertRun {
+      cancel: Some(&cancel),
+      progress: Some(&progress),
+    };
+    let result = core::convert::convert_pdf(
       &path,
       use_cache,
       page_range.as_deref(),
@@ -152,11 +241,14 @@ async fn convert_pdf(
       paragraph_mode,
       strip_watermark,
       &watermark_keywords,
-    )
+      single_pass,
+      &run,
+    );
+    cancel_control.finish(&job);
+    result.map_err(|e| e.to_string())
   })
   .await
   .map_err(|e| e.to_string())?
-  .map_err(|e| e.to_string())
 }
 
 /// Write Markdown content to a user-chosen file path.
@@ -578,6 +670,7 @@ async fn extract_draw_table(
       &path,
       &draw_data,
       use_cache,
+      settings.single_pass_extraction,
       Some(&engines),
       &text_separator,
       paragraph_mode,
@@ -619,6 +712,7 @@ async fn extract_draw_table_to_markdown(
       &draw_data,
       existing_markdown.as_deref(),
       use_cache,
+      settings.single_pass_extraction,
       Some(&engines),
       &text_separator,
       paragraph_mode,
@@ -675,6 +769,7 @@ pub fn run() {
     .manage(core::update::UpdateState::default())
     .manage(core::update::VersionNoticeState::default())
     .manage(core::model_files::ModelsState::default())
+    .manage(ConvertCancel::default())
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_clipboard_manager::init())
@@ -770,7 +865,9 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       detect_pdf,
       release_pdf_cache,
+      extract_cache_eviction_reason,
       convert_pdf,
+      convert_cancel,
       hybrid_session_start,
       hybrid_page_ocr,
       hybrid_session_finish,

@@ -6,6 +6,7 @@ use pdf_inspector::TextItem;
 use pdf_inspector::extractor::ItemType;
 
 use crate::core::extract_cache::{self, FullExtraction};
+use crate::core::grid_rebuild;
 use crate::core::md_to_xlsx::parse_md_tables;
 use crate::core::ocr::{LocalOcrEngine, OcrRecognition, RemoteOcrProvider};
 use crate::core::page_marker::page_marker;
@@ -64,14 +65,12 @@ fn extract_text_elements(
     .map_err(|e| format!("Text extraction failed: {e}"))
 }
 
-/// Map pdf-inspector text items onto the local element type, keeping only
-/// text content on the given page.
-fn to_text_elements(items: &[TextItem], page_num: u32) -> Vec<TextElement> {
+/// Map the already page-sliced pdf-inspector text items onto the local element
+/// type. The caller passes one page's slice, so no page filter is needed.
+fn to_text_elements(items: &[TextItem]) -> Vec<TextElement> {
   items
     .iter()
-    .filter(|it| {
-      it.page == page_num && matches!(it.item_type, ItemType::Text | ItemType::FormField)
-    })
+    .filter(|it| matches!(it.item_type, ItemType::Text | ItemType::FormField))
     .map(|it| TextElement {
       text: it.text.clone(),
       x: it.x as f64,
@@ -94,13 +93,12 @@ fn to_text_elements(items: &[TextItem], page_num: u32) -> Vec<TextElement> {
 /// the photo cut nothing).
 fn page_image_bboxes(
   items: &[TextItem],
-  page_num: u32,
   origin_x: f64,
   origin_y: f64,
 ) -> Vec<(f64, f64, f64, f64)> {
   items
     .iter()
-    .filter(|it| it.page == page_num && matches!(it.item_type, ItemType::Image))
+    .filter(|it| matches!(it.item_type, ItemType::Image))
     .filter(|it| it.width > 0.0 && it.font_size > 0.0)
     .map(|it| {
       // TextItem packs an image bbox as x/y + width with the height in
@@ -950,6 +948,7 @@ pub fn extract_tables_from_draw_lines(
   path: &str,
   request: &DrawTableRequest,
   use_cache: bool,
+  single_pass: bool,
   ocr_engines: Option<&DrawOcrEngines>,
   text_separator: &str,
   paragraph_mode: ParagraphMode,
@@ -1018,7 +1017,18 @@ pub fn extract_tables_from_draw_lines(
   } else if is_preview {
     extract_cache::peek_extraction(path)
   } else {
-    Some(extract_cache::cached_extraction(path, true, text_separator).map_err(|e| e.to_string())?)
+    Some(
+      extract_cache::cached_extraction_with(
+        path,
+        true,
+        text_separator,
+        request.total_pages,
+        single_pass,
+        None,
+      )
+      .map_err(|e| e.to_string())?
+      .data,
+    )
   };
   let owned: Option<Vec<TextItem>> = if shared.is_none() {
     Some(extract_text_elements(path, page_filter.as_ref())?)
@@ -1058,6 +1068,47 @@ pub fn extract_tables_from_draw_lines(
     None
   };
   let items: &[TextItem] = filtered.as_deref().unwrap_or(raw);
+
+  // Per-page index: the raw preview slice from pdf-inspector is not necessarily
+  // page-ordered, so sort a copy once and slice per page in the loop below
+  // instead of scanning every item for every page (docs/design/00026 P0-1).
+  let sorted_items: Vec<TextItem>;
+  let (page_items_source, item_ranges): (&[TextItem], Vec<(u32, u32)>) = {
+    let mut ordered = true;
+    for pair in items.windows(2) {
+      if pair[1].page < pair[0].page {
+        ordered = false;
+        break;
+      }
+    }
+    if ordered {
+      let count = items
+        .iter()
+        .map(|it| it.page)
+        .max()
+        .unwrap_or(0)
+        .max(request.total_pages.unwrap_or(0));
+      (items, grid_rebuild::page_ranges(items, count))
+    } else {
+      sorted_items = {
+        let mut v = items.to_vec();
+        v.sort_by_key(|it| it.page);
+        v
+      };
+      let count = request.total_pages.unwrap_or_else(|| {
+        sorted_items.iter().map(|it| it.page).max().unwrap_or(0)
+      });
+      let count = count.max(
+        sorted_items
+          .iter()
+          .map(|it| it.page)
+          .max()
+          .unwrap_or(0),
+      );
+      let ranges = grid_rebuild::page_ranges(&sorted_items, count);
+      (sorted_items.as_slice(), ranges)
+    }
+  };
 
   let effective_pages: Vec<PageDrawTable> =
     if let Some(template) = template.filter(|_| use_for_all_pages) {
@@ -1123,7 +1174,17 @@ pub fn extract_tables_from_draw_lines(
     // The frontend (pdfjs viewport) puts the viewBox's lower-left corner at
     // (0,0), so shift pdf-inspector's absolute user-space coordinates by the
     // viewBox origin to make both sides agree.
-    let mut elements: Vec<TextElement> = to_text_elements(&items, page_num)
+    // Only this page's items: a document-wide scan per page is O(pages × items)
+    // and dominated the draw-table pass on large PDFs (00026 P0-1).
+    let page_slice: &[TextItem] = item_ranges
+      .get(page_num.saturating_sub(1) as usize)
+      .map(|&(start, end)| {
+        page_items_source
+          .get(start as usize..end as usize)
+          .unwrap_or(&[])
+      })
+      .unwrap_or(&[]);
+    let mut elements: Vec<TextElement> = to_text_elements(page_slice)
       .into_iter()
       .map(|mut e| {
         e.x -= origin_x;
@@ -1139,7 +1200,7 @@ pub fn extract_tables_from_draw_lines(
     // hidden text. When the user's lines touch an image region, the rendered
     // page image is the authoritative source (it shows exactly what the user
     // drew the lines over).
-    let image_bboxes = page_image_bboxes(&items, page_num, origin_x, origin_y);
+    let image_bboxes = page_image_bboxes(page_slice, origin_x, origin_y);
     let needs_image_ocr = !image_bboxes.is_empty() && lines_touch_image(page_draw, &image_bboxes);
     let has_image = page_images.contains_key(&page_num);
     if needs_image_ocr && !has_image {
@@ -1361,6 +1422,7 @@ pub fn extract_tables_and_merge(
   request: &DrawTableRequest,
   existing_markdown: Option<&str>,
   use_cache: bool,
+  single_pass: bool,
   ocr_engines: Option<&DrawOcrEngines>,
   text_separator: &str,
   paragraph_mode: ParagraphMode,
@@ -1370,6 +1432,7 @@ pub fn extract_tables_and_merge(
     path,
     request,
     use_cache,
+    single_pass,
     ocr_engines,
     text_separator,
     paragraph_mode,
@@ -1509,14 +1572,14 @@ mod tests {
       item(1, "[Image: Im0]", 300.0, 100.0, 295.0, 642.0, true),
       item(1, "left text", 20.0, 50.0, 60.0, 12.0, false),
     ];
-    let bboxes = page_image_bboxes(&items, 1, 0.0, 0.0);
+    let bboxes = page_image_bboxes(&items, 0.0, 0.0);
     assert_eq!(bboxes.len(), 1);
     assert_eq!(bboxes[0], (300.0, 100.0, 595.0, 742.0));
     // Non-zero viewBox origin is subtracted.
-    let shifted = page_image_bboxes(&items, 1, 10.0, 20.0);
+    let shifted = page_image_bboxes(&items, 10.0, 20.0);
     assert_eq!(shifted[0], (290.0, 80.0, 585.0, 722.0));
-    // Other pages contribute nothing.
-    assert!(page_image_bboxes(&items, 2, 0.0, 0.0).is_empty());
+    // Text items never produce image boxes.
+    assert!(page_image_bboxes(&items[1..], 0.0, 0.0).is_empty());
   }
 
   #[test]

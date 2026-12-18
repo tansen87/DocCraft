@@ -83,6 +83,19 @@ function progressLabel(
   progress: ActivityProgress,
   t: ReturnType<typeof useI18n>["t"],
 ): string {
+  if (progress.phase === "parse") {
+    // Local decode: determinate once the per-page rebuild starts, plain text
+    // while pdf-inspector is still decoding (00026 P0-3).
+    if (progress.total) {
+      return t("status.progressParse", {
+        current: Math.min(progress.current ?? 0, progress.total),
+        total: progress.total,
+      });
+    }
+    if (progress.stage === "paragraph") return t("status.progressParseAssemble");
+    if (progress.stage) return t("status.progressParseDecode");
+    return t("status.progressParsePlain");
+  }
   if (progress.phase === "ocr") {
     if (progress.total && progress.current) {
       return t("status.progressOcr", {

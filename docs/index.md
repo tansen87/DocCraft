@@ -94,6 +94,35 @@ and Simplified Chinese - switchable at runtime.
   extraction / OCR engine / layout / screenshot caches and destroys the pdf.js
   preview (restored on show). See
   [design/00024_pdf-memory-release-on-file-switch.md](./design/00024_pdf-memory-release-on-file-switch.md).
+- **Large-PDF responsiveness** - a per-page item index (`FullExtraction.item_ranges`)
+  replaces the document-wide scan every page used to run, the unfiltered
+  conversion path borrows the cached page markdowns instead of cloning them,
+  and a conversion reports stage timings (`stageTimings`) plus
+  `convert://progress` events (`{ jobId, stage, current, total }`) so the status
+  bar shows "parsing page n/total". `convert_cancel(jobId)` stops a run at its
+  next checkpoint (the pdf-inspector decode itself is not interruptible); a
+  cancelled run resolves to `null`. Forced OCR over a document larger than 800
+  pages asks for confirmation first. See
+  [design/00026_large-pdf-performance.md](./design/00026_large-pdf-performance.md).
+- **Single-pass extraction (00026 P1)** - with `singlePassExtraction` on
+  (default), a PDF is decoded once: text pages are rebuilt from the positioned
+  items and pdf-inspector's per-page markdown pass only runs for the pages the
+  local probes classify as tables or as unreadable text (`core/layout_probe.rs`,
+  `grid_rebuild::rebuild_document_from_items`). The extraction cache keeps a
+  single document within an adaptive budget (25% of free RAM, 128–512 MB) and
+  reports why a document was not retained. The OCR path reuses the preview's
+  pdf.js document, renders at 2.0× as JPEG and prefetches two pages ahead, so
+  a scanned document is parsed once and each page payload drops from ~2 MB to
+  ~300 KB. Turn the switch off for the exact two-pass output.
+- **Windowed preview + page-level parallelism (00026 P2)** - the page grid only
+  mounts the cards inside the viewport (±1200px overscan) inside a spacer sized
+  from per-page aspect estimates, so a 3000-page document keeps ~20 wrappers,
+  canvases and IntersectionObserver targets instead of 3000; page jumps scroll
+  to the estimated offset and refine once the card mounts. The per-page rebuild
+  and the layout probes shard across up to 8 threads (`core/par.rs`) and
+  reassemble in page order, and the table/column/garble signals come from one
+  pass (`layout_probe::analyze`). A true streaming pipeline is still blocked on
+  pdf-inspector exposing a handle-based API.
 - **Paragraph mode** - configurable line-break policy for how extracted text
   lines are joined: **Guided** (default) merges wrapped lines only within
   user-selected table columns, **Smart** merges soft line breaks inside
@@ -273,7 +302,7 @@ and Simplified Chinese - switchable at runtime.
 | Frontend          | React 19 + TypeScript 7 + Vite 8 |
 | UI kit            | shadcn/ui (Radix primitives, Tailwind CSS v4) |
 | Package manager   | pnpm 10 |
-| PDF engine        | `pdf-inspector` 1.17 (pure Rust, `lopdf`) |
+| PDF engine        | `pdf-inspector` 1.25 (pure Rust) |
 | Local OCR engine  | `ocr-rs` 2.4 (PaddleOCR, pure Rust) - engine cached in-process (toggleable); tiny / small / medium tiers |
 | Layout analysis   | PP-DocLayoutV3 DETR model via MNN (optional, `ocrLayoutMode` = `paddle`) |
 | Screen capture    | `xcap` 0.9 (monitor snapshots) + `tauri-plugin-global-shortcut` (hotkey) |
@@ -397,7 +426,8 @@ Commands (invoked from `src/lib/ipc.ts`):
 |----------------------|-----------------------------------------|------------------------------|
 | `detect_pdf`         | `{ path }`                              | `DetectResult` (type, confidence, pages needing OCR, layout) - metadata-only detection, no full extraction (00024) |
 | `release_pdf_cache`  | `{ path? }`                             | `void` - drop the cached full-document extraction for that path (or all) so deleting/switching a PDF releases memory immediately |
-| `convert_pdf`        | `{ path, pageRange?, exclusions? }` - `pageRange` (`"1-5,8,12-14"`) optionally limits output pages; `exclusions` suppresses content within user-drawn regions | `ConvertResult` (`DetectResult` + `markdown` + `processingTimeMs` + `ocrConfidence`) |
+| `convert_pdf`        | `{ path, pageRange?, exclusions?, jobId? }` - `pageRange` (`"1-5,8,12-14"`) optionally limits output pages; `exclusions` suppresses content within user-drawn regions; `jobId` enables cancel + progress tagging (00026) | `ConvertResult \| null` (`DetectResult` + `markdown` + `processingTimeMs` + `ocrConfidence` + `stageTimings`); `null` when cancelled. Emits `convert://progress` `{ jobId, stage, current, total }` |
+| `convert_cancel`     | `{ jobId }`                             | `void` - request a soft cancel; the run stops at its next checkpoint (the pdf-inspector decode itself is not interruptible) |
 | `hybrid_session_start` | `{ path, ocrPages, pageRange?, exclusions? }` - 1-indexed pages needing OCR; `pageRange` optionally limits text extraction; `exclusions` suppresses content within user-drawn regions | `HybridSessionInfo` (sessionId + `ocrConfigured` + detect info; text pages extracted once and kept on the backend; no engine → OCR pages are skipped, not failed) |
 | `hybrid_page_ocr`    | `{ sessionId, page, imagePng }` - one rendered page | `string` - that page's markdown (local PaddleOCR or remote AI; OCR failures degrade to a `<!-- OCR 失败 … -->` comment) |
 | `hybrid_session_finish` | `{ sessionId }`                       | `ConvertResult` - text + OCR pages reassembled in document order; reports `skippedPages` and `failedPages` |
@@ -581,7 +611,7 @@ cargo check --manifest-path src-tauri/Cargo.toml
   **Tiny model tier**: new fastest PaddleOCR tier alongside small (default)
   and medium.
 - **Design docs** - numbered proposals live under
-  [docs/design/](./design/) (`00001` through `00023`).
+  [docs/design/](./design/) (`00001` through `00026`).
 - **Changelogs** - version release notes live under
   [docs/changelog/](./changelog/).
 

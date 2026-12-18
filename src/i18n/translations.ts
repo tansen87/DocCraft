@@ -76,6 +76,10 @@ const en = {
   "toast.detectFailed": "Detection failed",
   "toast.convertDone": "Conversion complete",
   "toast.convertFailed": "Conversion failed",
+  "toast.convertCancelled": "Conversion cancelled",
+  "confirm.largeOcrTitle": "Large document with forced OCR",
+  "confirm.largeOcrConvert":
+    "Every page of this {pages}-page document will be rendered and run through OCR, which can take a long time. Convert anyway?",
   "toast.mergedToMarkdown": "Table merged into Markdown output",
   "toast.tableExtracted": "Table extracted",
   "toast.extractDone": "Extraction complete, merged into Markdown",
@@ -261,6 +265,9 @@ const en = {
   "settings.cacheExtractedDesc":
     "When enabled, store the decoded text of the current PDF in memory to accelerate PDF extraction",
   "settings.drawTable": "Draw Table",
+  "settings.singlePass": "Single-pass PDF extraction",
+  "settings.singlePassDesc":
+    "Decode large PDFs once: text pages are rebuilt from the positioned items and pdf-inspector's markdown pass runs only for table or unreadable pages. Turn off for the exact two-pass output",
   "settings.excel": "Excel Export",
   "settings.excelTablesOnly": "Only convert tables to Excel",
   "settings.excelTablesOnlyDesc":
@@ -311,6 +318,10 @@ const en = {
   "status.noticesClear": "Clear",
   "status.unreadNotices": "{count} unread notification(s)",
   "status.progressExtract": "Extracting tables…",
+  "status.progressParse": "Parsing page {current}/{total}",
+  "status.progressParsePlain": "Parsing document…",
+  "status.progressParseDecode": "Decoding PDF…",
+  "status.progressParseAssemble": "Assembling markdown…",
   "status.progressOcrPlain": "Recognizing pages…",
   "status.progressOcr": "Recognizing page {current}/{total}",
   "status.progressImageOcr": "Recognizing image {current}/{total}",
@@ -322,6 +333,11 @@ const en = {
 
   "notice.failedPages":
     "{count} page(s) failed during OCR and were replaced with a placeholder comment.",
+  "notice.slowConvert":
+    "Conversion took {seconds}s - pdf decode {decode}s, page rebuild {rebuild}s",
+  "notice.cacheTooLarge":
+    "This document is too large to keep cached, so the next conversion will parse it again:",
+  "notice.cachedSuffix": " (extraction reused from cache)",
   "notice.skippedPages":
     "{count} page(s) were skipped because no OCR provider is configured.",
   "notice.ocrFallbackPages":
@@ -586,6 +602,10 @@ const zh: Record<TranslationKey, string> = {
   "toast.detectFailed": "检测失败",
   "toast.convertDone": "转换完成",
   "toast.convertFailed": "转换失败",
+  "toast.convertCancelled": "已取消转换",
+  "confirm.largeOcrTitle": "大文档强制 OCR",
+  "confirm.largeOcrConvert":
+    "这份文档共 {pages} 页, 强制 OCR 会把每一页都渲染并识别一遍, 可能耗时很久。仍要继续吗?",
   "toast.mergedToMarkdown": "表格已合并到 Markdown 输出",
   "toast.tableExtracted": "表格已提取",
   "toast.extractDone": "提取完成, 已合并到 Markdown",
@@ -759,6 +779,9 @@ const zh: Record<TranslationKey, string> = {
   "settings.cacheExtractedDesc":
     "开启时, 将当前PDF解码后的文本驻留在内存中, 加速PDF提取",
   "settings.drawTable": "划线表格",
+  "settings.singlePass": "PDF 单次解码",
+  "settings.singlePassDesc":
+    "大文档只解码一次: 文本页由定位条目直接重建, 仅表格页/乱码页才走 pdf-inspector 的 markdown 解析。关闭则保持原来的两遍解析",
   "settings.excel": "Excel 导出",
   "settings.excelTablesOnly": "仅将表格转换为 Excel",
   "settings.excelTablesOnlyDesc":
@@ -808,6 +831,10 @@ const zh: Record<TranslationKey, string> = {
   "status.noticesClear": "清除",
   "status.unreadNotices": "{count} 条未读通知",
   "status.progressExtract": "正在提取表格…",
+  "status.progressParse": "正在解析第 {current}/{total} 页",
+  "status.progressParsePlain": "正在解析文档…",
+  "status.progressParseDecode": "正在解码 PDF…",
+  "status.progressParseAssemble": "正在拼接 Markdown…",
   "status.progressOcrPlain": "正在识别页面…",
   "status.progressOcr": "正在识别第 {current}/{total} 页",
   "status.progressImageOcr": "正在识别第 {current}/{total} 张图片",
@@ -818,6 +845,9 @@ const zh: Record<TranslationKey, string> = {
   "status.jumpPageAria": "跳转到页",
 
   "notice.failedPages": "{count} 页 OCR 失败, 已用占位注释替代",
+  "notice.slowConvert": "转换耗时 {seconds}s — 解析 {decode}s、逐页重建 {rebuild}s",
+  "notice.cacheTooLarge": "该文档过大, 未保留缓存, 下次转换需要重新解析:",
+  "notice.cachedSuffix": "（提取结果来自缓存）",
   "notice.skippedPages": "{count} 页因未配置 OCR 服务而被跳过",
   "notice.ocrFallbackPages": "{count} 页无文本层, 将通过 OCR 识别",
   "notice.failedImages": "{count} 张图片识别失败",

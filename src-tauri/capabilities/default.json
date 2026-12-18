@@ -11,6 +11,7 @@
     "opener:allow-open-path",
     "dialog:allow-open",
     "dialog:allow-save",
+    "dialog:allow-confirm",
     "core:window:allow-create",
     "core:webview:allow-create-webview-window",
     "core:window:allow-set-position",
