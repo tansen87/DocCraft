@@ -1,6 +1,12 @@
 import { useCallback, useRef } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Settings } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Button } from "@/components/ui/button";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { LanguageToggle } from "@/components/language-toggle";
@@ -10,6 +16,7 @@ import { Wordmark } from "@/components/wordmark";
 import { useI18n } from "@/i18n";
 import { useGlobalTasks } from "@/lib/global-task";
 import { useGlassOpacity } from "@/lib/glass-opacity";
+import { cn } from "@/lib/utils";
 
 export type WorkspaceTab = "pdftomd" | "imgtomd" | "mdtoexcel" | "settings";
 
@@ -94,12 +101,6 @@ export function AppHeader({ activeTab, onTabChange }: AppHeaderProps) {
           >
             {t("tabs.mdtoexcel")}
           </TabsTrigger>
-          <TabsTrigger
-            value="settings"
-            className="data-active:glass-surface data-active:bg-transparent dark:data-active:bg-transparent"
-          >
-            {t("tabs.settings")}
-          </TabsTrigger>
         </TabsList>
       </Tabs>
 
@@ -130,6 +131,26 @@ export function AppHeader({ activeTab, onTabChange }: AppHeaderProps) {
         <HeaderActions />
         <LanguageToggle />
         <ThemeToggle />
+        {/* Settings lives with the window controls: icon + tooltip instead of
+            a fourth tab, keeping the tab strip to the three workspaces. */}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={t("tabs.settings")}
+              aria-pressed={activeTab === "settings"}
+              onClick={() => onTabChange("settings")}
+              className={cn(
+                activeTab === "settings" &&
+                  "bg-foreground/[0.08] text-foreground",
+              )}
+            >
+              <Settings className="size-4" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{t("tabs.settings")}</TooltipContent>
+        </Tooltip>
         <WindowControls />
       </div>
     </header>

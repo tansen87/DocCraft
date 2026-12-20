@@ -237,7 +237,9 @@ and Simplified Chinese - switchable at runtime.
   to follow the system language, switched via a dropdown next to the theme
   toggle; the choice persists in
   `localStorage` and every string goes through a typed translation layer.
-- **Settings page** - flat, **text-only** sidebar navigation (one entry per
+- **Settings page** - opened from a **settings gear icon with tooltip** in
+  the header, to the right of the theme toggle. Flat, **text-only** sidebar
+  navigation (one entry per
   card, in card order) with a `Ctrl K` filter that matches the settings' own
   text - row labels, descriptions and the current option values inside the
   controls - not just the eleven card titles; results are listed as
@@ -358,7 +360,7 @@ doccraft/
 │  │  ├─ image-table/             # Draw-a-table extraction on imported images
 │  │  │  └─ image-table-overlay.tsx
 │  │  ├─ layout/
-│  │  │  ├─ app-header.tsx       # Top bar (DocCraft wordmark, tabs, language + theme toggles)
+│  │  │  ├─ app-header.tsx       # Top bar (DocCraft wordmark, 3 workspace tabs, language/theme/update toggles, settings gear with tooltip)
 │  │  │  └─ window-controls.tsx  # Custom title bar (minimize / maximize / close)
 │  │  ├─ wordmark.tsx            # DocCraft wordmark, shared by the main bar and the snip popup
 │  │  ├─ language-toggle.tsx     # English / 中文 dropdown
