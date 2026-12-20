@@ -121,12 +121,11 @@ export interface AppSettings {
    */
   excelTablesOnly: boolean;
   /**
-   * OCR mode: controls when and how OCR is performed.
-   *  - forceOcr: OCR every page regardless of text extraction.
-   *  - nonTextOnly: OCR only pages with no extracted text.
+   * OCR mode: controls when and how OCR is performed (default "nonTextLocal" -
+   * image pages via the local PaddleOCR engine).
+   *  - forceLocal / forceAi: OCR every page with the local engine / AI vision.
+   *  - nonTextLocal / nonTextAi: OCR only pages without extracted text.
    *  - disabled: skip OCR entirely.
-   *  - local: use local PaddleOCR engine.
-   *  - ai: use remote AI vision providers.
    */
   ocrMode: OcrMode;
   /** Global hotkey starting screenshot recognition (e.g. "F8"); null/empty disables. */

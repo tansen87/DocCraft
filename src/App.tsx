@@ -15,7 +15,11 @@ import { BatchView } from "@/views/pdf-to-md";
 import { ImageToMdView } from "@/views/image-to-md";
 import { MdToXlsxView } from "@/views/md-to-xlsx";
 import { SettingsView } from "@/views/settings";
-import { getAppSettings, takeVersionNotice } from "@/lib/ipc";
+import {
+  getAppSettings,
+  takeFirstRunOcrPrompt,
+  takeVersionNotice,
+} from "@/lib/ipc";
 import { useI18n } from "@/i18n";
 import { GlassOpacityContext } from "@/lib/glass-opacity";
 
@@ -154,6 +158,25 @@ function App() {
       })
       .catch(() => {});
   }, [t]);
+
+  // First launch after install: the default OCR mode uses the local PP-OCR
+  // engine, whose models are not bundled with the installer. Point the user
+  // at Settings → Models once when they are missing.
+  useEffect(() => {
+    void takeFirstRunOcrPrompt()
+      .then((missing) => {
+        if (!missing) return;
+        toast.warning(t("firstRun.ocrModelsTitle"), {
+          description: t("firstRun.ocrModelsDesc"),
+          duration: 10000,
+          action: {
+            label: t("firstRun.openSettings"),
+            onClick: () => setTab("settings"),
+          },
+        });
+      })
+      .catch(() => {});
+  }, [t, setTab]);
 
   // Ctrl+1..4 jumps straight to a workspace tab.
   useEffect(() => {

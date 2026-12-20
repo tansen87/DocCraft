@@ -178,6 +178,13 @@ export const clearSkippedVersion = () =>
 export const takeVersionNotice = () =>
   invoke<VersionNotice | null>("take_version_notice");
 
+/**
+ * One-shot first-launch prompt: true when this is the first launch after
+ * install and the PP-OCR tier used by the local engine is not installed.
+ */
+export const takeFirstRunOcrPrompt = () =>
+  invoke<boolean>("take_first_run_ocr_prompt");
+
 /** Subscribe to update snapshots pushed by the backend. */
 export const onUpdateState = (cb: (snapshot: UpdateSnapshot) => void) =>
   listen<UpdateSnapshot>("update://state", (event) => cb(event.payload));

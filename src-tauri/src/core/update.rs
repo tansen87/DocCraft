@@ -759,21 +759,24 @@ impl Default for VersionNoticeState {
 
 /// Called once from `setup()`: compare the recorded version with the running
 /// one, keep a notice when they differ, then persist the running version.
+/// Returns `true` when no previous run was recorded (first launch after
+/// install) - drives the one-shot missing-OCR-models prompt.
 ///
 /// Pull-based on purpose - an event emitted during `setup()` would race the
 /// frontend's listener registration, so the UI asks for the notice instead.
-pub fn record_run_version(app: &AppHandle) {
+pub fn record_run_version(app: &AppHandle) -> bool {
   let current = current_version(app);
   let mut settings = match settings::get_app_settings(app) {
     Ok(settings) => settings,
     Err(e) => {
       eprintln!("Failed to load settings for the version marker: {e}");
-      return;
+      return false;
     }
   };
   let stored = std::mem::take(&mut settings.last_run_version);
+  let first_run = stored.is_empty();
   if stored == current {
-    return;
+    return first_run;
   }
   if !stored.is_empty() {
     let state = app.state::<VersionNoticeState>();
@@ -787,6 +790,7 @@ pub fn record_run_version(app: &AppHandle) {
   if let Err(e) = settings::set_app_settings(app, settings) {
     eprintln!("Failed to record the running version: {e}");
   }
+  first_run
 }
 
 /// Hand the pending "just updated" notice to the frontend (consumed once).

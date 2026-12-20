@@ -357,11 +357,15 @@ async fn get_app_settings(app: tauri::AppHandle) -> Result<AppSettings, String> 
 fn apply_app_settings(app: &tauri::AppHandle, settings: AppSettings) -> Result<(), String> {
   let before = core::settings::get_app_settings(app)?;
   core::settings::set_app_settings(app, settings)?;
-  // Keep the global screenshot hotkey in sync (this also validates it - an
-  // unparsable hotkey fails the save).
-  core::snip::apply_hotkey(app)?;
-  // Sync the tray icon with the new setting.
   let settings_now = core::settings::get_app_settings(app)?;
+  // Re-register the global screenshot shortcut only when it changed. The
+  // settings page autosaves on every edit, and re-registering on unrelated
+  // edits would briefly drop the hotkey - or fail them all when the stored
+  // combination is taken by another app.
+  if settings_now.screenshot_hotkey != before.screenshot_hotkey {
+    core::snip::apply_hotkey(app)?;
+  }
+  // Sync the tray icon with the new setting.
   if settings_now.enable_tray != before.enable_tray {
     update_tray(app, settings_now.enable_tray);
   }
@@ -452,7 +456,7 @@ async fn export_config(
 
 /// Import a previously exported configuration file. Vendors are merged by id
 /// (local entries not present in the file are kept); imported settings go
-/// through the same side-effect pipeline as a manual save.
+/// through the same side-effect pipeline as a settings save.
 #[tauri::command]
 async fn import_config(
   app: tauri::AppHandle,
@@ -533,6 +537,18 @@ fn clear_skipped_version(app: tauri::AppHandle) -> Result<core::update::UpdateSn
 #[tauri::command]
 fn take_version_notice(app: tauri::AppHandle) -> Option<core::update::VersionNotice> {
   core::update::take_version_notice(&app)
+}
+
+/// One-shot first-launch prompt: true when this process is the first launch
+/// after install and the PP-OCR tier selected for the local engine
+/// (`ocrModelSize`) is not installed yet. Consumes the first-run flag, so a
+/// second call (or a later launch) returns false.
+#[tauri::command]
+fn take_first_run_ocr_prompt(app: tauri::AppHandle) -> bool {
+  let first_run = app
+    .state::<core::model_files::FirstRunState>()
+    .take();
+  first_run && !core::model_files::ocr_model_installed(&app)
 }
 
 /// Every downloadable model group with its on-disk state (settings → Models).
@@ -771,6 +787,7 @@ pub fn run() {
     .manage(core::update::UpdateState::default())
     .manage(core::update::VersionNoticeState::default())
     .manage(core::model_files::ModelsState::default())
+    .manage(core::model_files::FirstRunState::default())
     .manage(ConvertCancel::default())
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_dialog::init())
@@ -798,7 +815,12 @@ pub fn run() {
       crate::core::migrate::migrate_once();
       // Remember the version we started with so a completed manual upgrade can
       // be announced once on the next launch.
-      crate::core::update::record_run_version(app.handle());
+      let first_run = crate::core::update::record_run_version(app.handle());
+      // First launch after install: remember it so the frontend can prompt
+      // once when the local PP-OCR models are not installed yet.
+      app
+        .state::<core::model_files::FirstRunState>()
+        .set(first_run);
       let handle = app.handle().clone();
       if let Err(e) = crate::core::snip::apply_hotkey(&handle) {
         eprintln!("Failed to register screenshot hotkey: {e}");
@@ -892,6 +914,7 @@ pub fn run() {
       skip_update_version,
       clear_skipped_version,
       take_version_notice,
+      take_first_run_ocr_prompt,
       list_models,
       download_models,
       add_local_models,

@@ -425,7 +425,8 @@ pub struct AppSettings {
   /// into the workbook.
   #[serde(default = "default_true")]
   pub excel_tables_only: bool,
-  /// OCR mode: controls when and how OCR is performed.
+  /// OCR mode: controls when and how OCR is performed (default
+  /// `nonTextLocal` - image pages via the local PaddleOCR engine).
   #[serde(default)]
   pub ocr_mode: OcrMode,
   /// Global hotkey that starts screenshot recognition (e.g. `"F8"`).
@@ -715,8 +716,10 @@ impl OcrMode {
 }
 
 impl Default for OcrMode {
+  /// Image pages are OCR'd with the built-in local PaddleOCR engine by
+  /// default (no provider setup needed once the models are installed).
   fn default() -> Self {
-    Self::Disabled
+    Self::NonTextLocal
   }
 }
 

@@ -39,7 +39,7 @@ and Simplified Chinese - switchable at runtime.
   default model and uses that model (falling back to the first keyed vendor /
   first model otherwise). A unified **OCR mode** selector offers five options:
   `ForceLocal` (always local PaddleOCR), `ForceAi` (always remote AI vision),
-  `NonTextLocal` (local OCR only for pages without extracted text),
+  `NonTextLocal` (default - local OCR only for pages without extracted text),
   `NonTextAi` (remote OCR only for pages without extracted text), and
   `Disabled` (no OCR - scanned pages are skipped and never leave the machine).
 - **Graceful OCR fallback** - when no usable OCR provider is configured (AI
@@ -248,17 +248,17 @@ and Simplified Chinese - switchable at runtime.
   [design/00002_settings-ui-redesign.md](./design/00002_settings-ui-redesign.md)):
   vendor/model/key management, OCR mode selector, local-engine caching
   toggle, press-to-record hotkey field, custom AI prompts, layout analysis
-  mode/model selection, paragraph mode, and a save bar below the scroll area
-  that reports **how many** settings are pending (hover lists them) - kept away
-  from the window controls in the top-right corner. Below 768 px the sidebar
-  gives way to a section picker. A **usage statistics** card displays local
-  conversion counters.
+  mode/model selection and paragraph mode. Every edit **auto-saves** (debounced
+  ~600 ms after the last change, serialized so overlapping saves never race;
+  a failed write raises an error toast) - there is no save bar or manual save
+  button. Below 768 px the sidebar gives way to a section picker. A **usage
+  statistics** card displays local conversion counters.
 - **Config backup & restore** - export all app settings plus OCR vendors
   into one JSON file (API keys excluded by default; including them stores
   plaintext after an explicit warning), and import such a file again:
   vendors merge by id (local entries missing from the file are kept,
   plaintext keys are re-encrypted on import) and settings go through the
-  same side-effect pipeline as a manual save (hotkey re-registration, tray
+  same side-effect pipeline as a settings save (hotkey re-registration, tray
   sync, engine-cache release).
 - **Update check & one-click update** - `core/update.rs` drives the official
   **`tauri-plugin-updater`** from Rust (no `updater:*` capability is granted to
@@ -294,7 +294,11 @@ and Simplified Chinese - switchable at runtime.
   is fetched from **ModelScope** on demand and verified against a pinned size +
   SHA-256 before it is put in place (`core/model_files.rs`, progress over
   `models://progress`); files a user already has can be dropped in or picked
-  (recognised by name, verified the same way, only copied - never moved). See
+  (recognised by name, verified the same way, only copied - never moved).
+  Because the default OCR mode uses the local PP-OCR engine, the **first
+  launch after install** checks whether the selected OCR tier is present and
+  otherwise shows a one-shot **toast** pointing to Settings → Models (with an
+  "Open settings" action; `take_first_run_ocr_prompt`). See
   [design/00022_model-download.md](./design/00022_model-download.md).
 
 ## Tech Stack
@@ -453,6 +457,7 @@ Commands (invoked from `src/lib/ipc.ts`):
 | `skip_update_version` | `{ version }`                          | `UpdateSnapshot` (phase becomes `skipped`) |
 | `clear_skipped_version` | -                                    | `UpdateSnapshot` |
 | `take_version_notice` | -                                      | `VersionNotice \| null` (`from`, `to`) - consumed once, drives the "updated to vX.Y.Z" toast |
+| `take_first_run_ocr_prompt` | -                               | `boolean` - consumed once; true on the first launch after install when the PP-OCR tier selected for the local engine is not installed (drives the missing-models toast) |
 | `list_models`        | -                                       | `ModelsSnapshot` (`root`, `groups[]` with per-file `installed`, `active` progress) |
 | `download_models`    | `{ group }` - `ocr.tiny` / `ocr.small` / `ocr.medium` / `layout.PP-DocLayoutV3` | `ModelsSnapshot` - streams each file from ModelScope, verifies size + SHA-256, then renames it into `<install dir>/models` |
 | `add_local_models`   | `{ paths }` - files or folders        | `LocalImportResult` (`imported`, `ignored`, `failed`) - user-provided model files are recognised by name, verified and copied into place |
@@ -632,12 +637,12 @@ cargo check --manifest-path src-tauri/Cargo.toml
   - `excelTablesOnly` (default `false`) - when on, only GFM tables are
     exported to Excel; when off, the whole document content is written into
     the workbook
-  - `ocrMode` (default `disabled`), a unified OCR mode with five options:
+  - `ocrMode` (default `nonTextLocal`), a unified OCR mode with five options:
     `forceLocal` (always local PaddleOCR), `forceAi` (always remote AI
-    vision), `nonTextLocal` (local OCR only for pages without extracted text),
-    `nonTextAi` (remote OCR only for pages without extracted text), and
-    `disabled` (no OCR - pages needing OCR are skipped and never leave the
-    machine). When OCR is enabled, conversion routes through the hybrid
+    vision), `nonTextLocal` (default - local OCR only for pages without
+    extracted text), `nonTextAi` (remote OCR only for pages without extracted
+    text), and `disabled` (no OCR - pages needing OCR are skipped and never
+    leave the machine). When OCR is enabled, conversion routes through the hybrid
     session and - in addition to the pages detection flagged - any page whose
     local text extraction produced no content is also sent to the OCR engine.
     The draw-table extraction shares the same mode selector: local modes

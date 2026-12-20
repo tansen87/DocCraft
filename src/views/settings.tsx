@@ -133,6 +133,9 @@ const STICKY_HEAD_OFFSET = 40;
 /** How long a jumped-to row stays highlighted (ms). */
 const FLASH_MS = 1600;
 
+/** Debounce before an edit is written (ms), so typing does not save per keystroke. */
+const AUTOSAVE_DELAY_MS = 600;
+
 /**
  * One matched row of a settings card. The element is resolved while the index
  * is built, so jumping needs no stable id per row.
@@ -159,76 +162,6 @@ interface SearchGroup {
  * `position: sticky`).
  */
 const SECTION_CARD = "scroll-mt-4 rounded-xl border border-border bg-card";
-
-/**
- * One entry per setting that can be edited, so the save bar can say *how many*
- * things are pending and which ones. The key is what `markDirty()` records;
- * the value is the label shown for it.
- */
-const DIRTY_LABELS = {
-  vendors: "settings.subVendors",
-  ocrMode: "settings.ocrEnabled",
-  ocrModelSize: "settings.ocrModelSize",
-  ocrTextCleanup: "settings.ocrTextCleanup",
-  layout: "settings.ocrLayoutMode",
-  layoutModel: "settings.ocrLayoutModel",
-  layoutThreshold: "settings.layoutScoreThreshold",
-  layoutHeaderFooter: "settings.layoutDropHeaderFooter",
-  aiPrompt: "settings.aiOcrPrompt",
-  drawPrompt: "settings.drawTablePrompt",
-  hotkey: "settings.screenshotHotkey",
-  snipPopup: "settings.snipResultPopup",
-  snipAutoCopy: "settings.snipAutoCopy",
-  paragraphMode: "settings.paragraphMode",
-  textSeparator: "settings.textSeparator",
-  stripWatermark: "settings.stripWatermark",
-  watermarkKeywords: "settings.watermarkKeywords",
-  cacheExtracted: "settings.cacheExtracted",
-  singlePass: "settings.singlePass",
-  excelTablesOnly: "settings.excelTablesOnly",
-  stripMdSyntax: "settings.stripMdSyntax",
-  writeNumeric: "settings.writeNumeric",
-  maxConcurrent: "settings.maxConcurrent",
-  localOcrThreads: "settings.localOcrThreads",
-  glassBlur: "settings.glassBlur",
-  mainOpacity: "settings.mainWindowOpacity",
-  snipOpacity: "settings.snipResultOpacity",
-  tray: "settings.tray",
-  autoCheckUpdate: "update.autoCheck",
-  updateSource: "update.source",
-} satisfies Record<string, TranslationKey>;
-
-type DirtyField = keyof typeof DIRTY_LABELS;
-
-/**
- * Which changed fields light up which sidebar entry, so the nav can show a dot
- * on a section holding unsaved edits instead of making the user scroll the
- * whole page looking for them. Sections absent here never hold settings.
- */
-const SECTION_FIELDS: Partial<Record<SettingsSection, DirtyField[]>> = {
-  ocr: [
-    "vendors",
-    "ocrMode",
-    "ocrModelSize",
-    "ocrTextCleanup",
-    "layout",
-    "layoutModel",
-    "layoutThreshold",
-    "layoutHeaderFooter",
-    "aiPrompt",
-    "drawPrompt",
-  ],
-  snip: ["hotkey", "snipPopup", "snipAutoCopy"],
-  textSep: ["paragraphMode", "textSeparator", "stripWatermark", "watermarkKeywords"],
-  draw: ["cacheExtracted", "singlePass"],
-  excel: ["excelTablesOnly", "stripMdSyntax", "writeNumeric"],
-  threads: ["maxConcurrent", "localOcrThreads"],
-  appearance: ["glassBlur", "mainOpacity", "snipOpacity", "tray"],
-  update: ["autoCheckUpdate", "updateSource"],
-};
-
-/** How many changed-field labels the save tooltip lists before eliding. */
-const DIRTY_PREVIEW_LIMIT = 6;
 
 interface VendorForm {
   id: string;
@@ -264,7 +197,7 @@ export function SettingsView() {
   const contentRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [vendors, setVendors] = useState<VendorForm[]>([]);
-  const [ocrMode, setOcrMode] = useState<OcrMode>("disabled");
+  const [ocrMode, setOcrMode] = useState<OcrMode>("nonTextLocal");
   const [maxConcurrent, setMaxConcurrent] = useState(1);
   const [localOcrThreads, setLocalOcrThreads] = useState(0);
   const [cacheExtracted, setCacheExtracted] = useState(true);
@@ -307,10 +240,15 @@ export function SettingsView() {
     lastAutoCheckDate: "",
   });
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  const [dirtyFields, setDirtyFields] = useState<Set<DirtyField>>(new Set());
-  const dirty = dirtyFields.size > 0;
+  /** Bumped by every edit; the autosave effect debounces on it. */
+  const [changeTick, setChangeTick] = useState(0);
+  const saveTimerRef = useRef<number | null>(null);
+  /** An edit is waiting to be written (reset once a save attempt starts). */
+  const pendingEditRef = useRef(false);
+  const savingRef = useRef(false);
+  const pendingSaveRef = useRef(false);
+  const persistRef = useRef<(() => Promise<void>) | null>(null);
   const [usageStats, setUsageStats] = useState<UsageStats | null>(null);
   /** Bumped after a config import so the load effect re-runs. */
   const [reloadKey, setReloadKey] = useState(0);
@@ -320,6 +258,8 @@ export function SettingsView() {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    pendingEditRef.current = false;
+    setChangeTick(0);
     Promise.all([
       getOcrConfig(),
       getAppSettings(),
@@ -384,11 +324,10 @@ export function SettingsView() {
     };
   }, [t, reloadKey]);
 
-  const markDirty = (field: DirtyField) => {
-    if (!loaded) return;
-    setDirtyFields((prev) =>
-      prev.has(field) ? prev : new Set(prev).add(field),
-    );
+  /** Record an edit; the autosave effect below debounces the write. */
+  const markChanged = () => {
+    if (!loaded || loading) return;
+    setChangeTick((n) => n + 1);
   };
 
   /** Re-fetch usage stats after "clear statistics" so the card resets. */
@@ -397,25 +336,8 @@ export function SettingsView() {
     setUsageStats(stats);
   }, []);
 
-  async function handleSave() {
-    setSaving(true);
-    const entries = vendors.map((v) => {
-      const input: OcrVendorInput = {
-        id: v.id,
-        name: v.name.trim(),
-        baseUrl: v.baseUrl.trim(),
-        apiKey: v.apiKey,
-        clearApiKey: v.clearApiKey,
-        models: v.models
-          .map((m) => ({ ...m, name: m.name.trim() }))
-          .filter((m) => m.name.length > 0),
-      };
-      return {
-        input,
-        apiKeySet: !v.clearApiKey && (v.apiKey.length > 0 || v.apiKeySet),
-      };
-    });
-    const settings: AppSettings = {
+  function buildSettingsPayload(): AppSettings {
+    return {
       maxConcurrent: clampThread(
         Number.isFinite(maxConcurrent) ? maxConcurrent : 1,
       ),
@@ -455,39 +377,98 @@ export function SettingsView() {
       lastRunVersion: updateExtras.lastRunVersion,
       lastAutoCheckDate: updateExtras.lastAutoCheckDate,
     };
+  }
+
+  function buildVendorInputs(): OcrVendorInput[] {
+    return vendors.map((v) => ({
+      id: v.id,
+      name: v.name.trim(),
+      baseUrl: v.baseUrl.trim(),
+      apiKey: v.apiKey,
+      clearApiKey: v.clearApiKey,
+      models: v.models
+        .map((m) => ({ ...m, name: m.name.trim() }))
+        .filter((m) => m.name.length > 0),
+    }));
+  }
+
+  /**
+   * Write the whole settings payload + OCR vendors to disk. Saves are
+   * serialized: an edit that lands while a save is in flight marks a follow-up
+   * save instead of racing the first one.
+   */
+  async function persistChanges() {
+    if (savingRef.current) {
+      pendingSaveRef.current = true;
+      return;
+    }
+    savingRef.current = true;
     try {
-      await Promise.all([
-        setAppSettings(settings),
-        saveOcrConfig(entries.map((e) => e.input)),
-      ]);
-      setMaxConcurrent(settings.maxConcurrent);
-      setLocalOcrThreads(settings.localOcrThreads ?? 0);
+      const settings = buildSettingsPayload();
+      const inputs = buildVendorInputs();
+      await Promise.all([setAppSettings(settings), saveOcrConfig(inputs)]);
       applyRuntimeConcurrency(settings.maxConcurrent);
-      setVendors(
-        entries.map((e) => ({
-          id: e.input.id,
-          name: e.input.name,
-          baseUrl: e.input.baseUrl,
-          apiKey: "",
-          apiKeySet: e.apiKeySet,
-          clearApiKey: false,
-          showKey: false,
-          models: e.input.models,
+      // A newly typed key is stored now, so flip the badge to "saved". The
+      // input keeps its text: a save that lands mid-typing must not eat the
+      // characters the user is about to type.
+      setVendors((prev) =>
+        prev.map((v) => ({
+          ...v,
+          apiKeySet: !v.clearApiKey && (v.apiKey.length > 0 || v.apiKeySet),
         })),
       );
-      setDirtyFields(new Set());
       // Let other views re-sync anything derived from app settings
       // (e.g. MD→Excel's tables-only toggle).
       window.dispatchEvent(new Event("doccraft:settings-saved"));
       // Notify the snip-result window so its opacity updates immediately.
       emitTo("snip-result", "snip:settings-changed", {}).catch(() => {});
-      toast.success(t("toast.configSaved"));
     } catch (e) {
       toast.error(t("toast.saveFailed"), { description: String(e) });
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (pendingSaveRef.current) {
+        pendingSaveRef.current = false;
+        void persistRef.current?.();
+      }
     }
   }
+  persistRef.current = persistChanges;
+
+  // Flush a pending debounce on unmount so an edit survives leaving the tab
+  // (declared before the timer effect so it runs first on teardown).
+  useEffect(() => {
+    return () => {
+      if (!pendingEditRef.current) return;
+      pendingEditRef.current = false;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      void persistRef.current?.();
+    };
+  }, []);
+
+  // Autosave: every edit bumps `changeTick`; wait for a short pause, then
+  // persist. Further edits restart the timer, so typing saves once it stops.
+  useEffect(() => {
+    if (changeTick === 0 || !loaded || loading) return;
+    pendingEditRef.current = true;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      if (!pendingEditRef.current) return;
+      pendingEditRef.current = false;
+      void persistChanges();
+    }, AUTOSAVE_DELAY_MS);
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [changeTick, loaded, loading]);
 
   /**
    * The scroll container that holds the section cards (Radix viewport). Scoped
@@ -603,12 +584,6 @@ export function SettingsView() {
     if (hit) flash(hit.el);
   }
 
-  /** Throw away unsaved edits by re-running the load pipeline. */
-  function discardChanges() {
-    setDirtyFields(new Set());
-    setReloadKey((k) => k + 1);
-  }
-
   const needle = query.trim().toLowerCase();
 
   /**
@@ -659,14 +634,6 @@ export function SettingsView() {
     }
     setSearchGroups(groups);
   }, [query, t, loading]);
-
-  /** What the save tooltip lists: the changed settings, in change order. */
-  const changedLabels = Array.from(dirtyFields).map((field) =>
-    t(DIRTY_LABELS[field]),
-  );
-  const changedPreview =
-    changedLabels.slice(0, DIRTY_PREVIEW_LIMIT).join(" · ") +
-    (changedLabels.length > DIRTY_PREVIEW_LIMIT ? " …" : "");
 
   return (
     <div
@@ -739,9 +706,6 @@ export function SettingsView() {
             <div className="flex w-full flex-col gap-0.5 pb-2 pr-4">
               {SECTIONS.map((s) => {
                 const active = section === s.id;
-                const pending = SECTION_FIELDS[s.id]?.some((f) =>
-                  dirtyFields.has(f),
-                );
                 return (
                   <button
                     key={s.id}
@@ -756,12 +720,6 @@ export function SettingsView() {
                     )}
                   >
                     {t(s.labelKey)}
-                    {pending ? (
-                      <span
-                        aria-hidden
-                        className="ml-auto size-1.5 shrink-0 rounded-[2px] bg-warning"
-                      />
-                    ) : null}
                   </button>
                 );
               })}
@@ -821,54 +779,54 @@ export function SettingsView() {
                   vendors={vendors}
                   onChange={(updater) => {
                     setVendors(updater);
-                    markDirty("vendors");
+                    markChanged();
                   }}
                   ocrMode={ocrMode}
                   onOcrModeChange={(v) => {
                     setOcrMode(v);
-                    markDirty("ocrMode");
+                    markChanged();
                   }}
                   loading={loading}
                   ocrModelSize={ocrModelSize}
                   onOcrModelSizeChange={(v) => {
                     setOcrModelSize(v);
-                    markDirty("ocrModelSize");
+                    markChanged();
                   }}
                   ocrLayoutMode={ocrLayoutMode}
                   onOcrLayoutModeChange={(v) => {
                     setOcrLayoutMode(v);
-                    markDirty("layout");
+                    markChanged();
                   }}
                   ocrLayoutModel={ocrLayoutModel}
                   onOcrLayoutModelChange={(v) => {
                     setOcrLayoutModel(v);
-                    markDirty("layoutModel");
+                    markChanged();
                   }}
                   layoutModels={layoutModels}
                   layoutScoreThreshold={layoutScoreThreshold}
                   onLayoutScoreThresholdChange={(v) => {
                     setLayoutScoreThreshold(v);
-                    markDirty("layoutThreshold");
+                    markChanged();
                   }}
                   layoutDropHeaderFooter={layoutDropHeaderFooter}
                   onLayoutDropHeaderFooterChange={(v) => {
                     setLayoutDropHeaderFooter(v);
-                    markDirty("layoutHeaderFooter");
+                    markChanged();
                   }}
                   ocrTextCleanup={ocrTextCleanup}
                   onOcrTextCleanupChange={(v) => {
                     setOcrTextCleanup(v);
-                    markDirty("ocrTextCleanup");
+                    markChanged();
                   }}
                   aiOcrPrompt={aiOcrPrompt}
                   onAiOcrPromptChange={(v) => {
                     setAiOcrPrompt(v);
-                    markDirty("aiPrompt");
+                    markChanged();
                   }}
                   drawTablePrompt={drawTablePrompt}
                   onDrawTablePromptChange={(v) => {
                     setDrawTablePrompt(v);
-                    markDirty("drawPrompt");
+                    markChanged();
                   }}
                 />
               </section>
@@ -881,17 +839,17 @@ export function SettingsView() {
                   value={screenshotHotkey}
                   onChange={(v) => {
                     setScreenshotHotkey(v);
-                    markDirty("hotkey");
+                    markChanged();
                   }}
                   resultPopup={snipResultPopup}
                   onResultPopupChange={(v) => {
                     setSnipResultPopup(v);
-                    markDirty("snipPopup");
+                    markChanged();
                   }}
                   autoCopy={snipAutoCopy}
                   onAutoCopyChange={(v) => {
                     setSnipAutoCopy(v);
-                    markDirty("snipAutoCopy");
+                    markChanged();
                   }}
                   disabled={loading}
                 />
@@ -905,7 +863,7 @@ export function SettingsView() {
                   value={paragraphMode}
                   onChange={(v) => {
                     setParagraphMode(v);
-                    markDirty("paragraphMode");
+                    markChanged();
                   }}
                   disabled={loading}
                 />
@@ -913,7 +871,7 @@ export function SettingsView() {
                   value={textSeparator}
                   onChange={(v) => {
                     setTextSeparator(v);
-                    markDirty("textSeparator");
+                    markChanged();
                   }}
                   disabled={loading}
                 />
@@ -921,12 +879,12 @@ export function SettingsView() {
                   enabled={stripWatermark}
                   onEnabledChange={(v) => {
                     setStripWatermark(v);
-                    markDirty("stripWatermark");
+                    markChanged();
                   }}
                   keywords={watermarkKeywords}
                   onKeywordsChange={(v) => {
                     setWatermarkKeywords(v);
-                    markDirty("watermarkKeywords");
+                    markChanged();
                   }}
                   disabled={loading}
                 />
@@ -940,12 +898,12 @@ export function SettingsView() {
                   value={cacheExtracted}
                   onChange={(v) => {
                     setCacheExtracted(v);
-                    markDirty("cacheExtracted");
+                    markChanged();
                   }}
                   singlePass={singlePass}
                   onSinglePassChange={(v) => {
                     setSinglePass(v);
-                    markDirty("singlePass");
+                    markChanged();
                   }}
                   disabled={loading}
                 />
@@ -959,17 +917,17 @@ export function SettingsView() {
                   value={excelTablesOnly}
                   onChange={(v) => {
                     setExcelTablesOnly(v);
-                    markDirty("excelTablesOnly");
+                    markChanged();
                   }}
                   stripMdSyntax={stripMdSyntax}
                   onStripMdSyntaxChange={(v) => {
                     setStripMdSyntax(v);
-                    markDirty("stripMdSyntax");
+                    markChanged();
                   }}
                   writeNumeric={writeNumeric}
                   onWriteNumericChange={(v) => {
                     setWriteNumeric(v);
-                    markDirty("writeNumeric");
+                    markChanged();
                   }}
                   disabled={loading}
                 />
@@ -983,12 +941,12 @@ export function SettingsView() {
                   value={maxConcurrent}
                   onChange={(n) => {
                     setMaxConcurrent(n);
-                    markDirty("maxConcurrent");
+                    markChanged();
                   }}
                   localOcrThreads={localOcrThreads}
                   onLocalOcrThreadsChange={(n) => {
                     setLocalOcrThreads(n);
-                    markDirty("localOcrThreads");
+                    markChanged();
                   }}
                   disabled={loading}
                 />
@@ -1000,10 +958,7 @@ export function SettingsView() {
                 />
                 <BackupPanel
                   busy={loading}
-                  onImported={() => {
-                    setDirtyFields(new Set());
-                    setReloadKey((k) => k + 1);
-                  }}
+                  onImported={() => setReloadKey((k) => k + 1)}
                 />
               </section>
               <section id="settings-stats" className={SECTION_CARD}>
@@ -1026,8 +981,8 @@ export function SettingsView() {
                   blurEnabled={glassBlurEnabled}
                   onBlurEnabledChange={(v) => {
                     setGlassBlurEnabled(v);
-                    markDirty("glassBlur");
-                    // Live preview: update both windows without saving.
+                    markChanged();
+                    // Live preview: apply to both windows right away; the autosave persists it.
                     window.dispatchEvent(
                       new CustomEvent("doccraft:opacity-preview", {
                         detail: { blur: v },
@@ -1040,7 +995,7 @@ export function SettingsView() {
                   resultOpacity={snipResultOpacity}
                   onResultOpacityChange={(v) => {
                     setSnipResultOpacity(v);
-                    markDirty("snipOpacity");
+                    markChanged();
                     // Live preview: send value directly to snip result window.
                     emitTo("snip-result", "snip:settings-changed", {
                       opacity: v,
@@ -1049,8 +1004,8 @@ export function SettingsView() {
                   mainOpacity={mainWindowOpacity}
                   onMainOpacityChange={(v) => {
                     setMainWindowOpacity(v);
-                    markDirty("mainOpacity");
-                    // Live preview: update main window background without saving.
+                    markChanged();
+                    // Live preview: apply the main window background right away; the autosave persists it.
                     window.dispatchEvent(
                       new CustomEvent("doccraft:opacity-preview", {
                         detail: { mainWindow: v },
@@ -1063,7 +1018,7 @@ export function SettingsView() {
                   value={enableTray}
                   onChange={(v) => {
                     setEnableTray(v);
-                    markDirty("tray");
+                    markChanged();
                   }}
                   disabled={loading}
                 />
@@ -1077,12 +1032,12 @@ export function SettingsView() {
                   autoCheck={autoCheckUpdate}
                   onAutoCheckChange={(v) => {
                     setAutoCheckUpdate(v);
-                    markDirty("autoCheckUpdate");
+                    markChanged();
                   }}
                   source={updateSource}
                   onSourceChange={(v) => {
                     setUpdateSource(v);
-                    markDirty("updateSource");
+                    markChanged();
                   }}
                   skippedVersion={updateExtras.skippedVersion}
                   onSkippedCleared={() =>
@@ -1094,52 +1049,6 @@ export function SettingsView() {
             </div>
           </div>
         </ScrollArea>
-
-        {/* Save bar, as a footer: flush with the column, one hairline above it,
-            solid card surface. `flex-none` and outside the scroll area, so it
-            neither covers the last rows nor sits under the window controls. */}
-        <div className="flex min-h-11 flex-none flex-wrap items-center gap-x-3 gap-y-2 border-t border-border bg-card py-2 pl-4 pr-6">
-          {dirty ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span
-                  tabIndex={0}
-                  className="flex cursor-default items-center gap-1.5 rounded-md text-[12.5px] font-medium text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/30"
-                >
-                  <span className="size-1.5 rounded-[2px] bg-warning" />
-                  {t("settings.unsavedCount", { count: dirtyFields.size })}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="top" align="start" className="max-w-72">
-                {changedPreview}
-              </TooltipContent>
-            </Tooltip>
-          ) : (
-            <span className="text-[12.5px] text-muted-foreground">
-              {t("settings.allSaved")}
-            </span>
-          )}
-          <div className="ml-auto flex items-center gap-2">
-            {dirty ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={discardChanges}
-                disabled={saving}
-              >
-                {t("settings.discard")}
-              </Button>
-            ) : null}
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={handleSave}
-              disabled={saving || !loaded || !dirty}
-            >
-              {t("settings.save")}
-            </Button>
-          </div>
-        </div>
       </div>
     </div>
   );

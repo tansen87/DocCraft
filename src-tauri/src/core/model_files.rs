@@ -19,6 +19,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -26,7 +27,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::core::models_dir;
+use crate::core::{models_dir, settings};
 
 /// ModelScope repository hosting the OCR tiers. Rename it here (one place) if
 /// the uploads live under a different name.
@@ -271,6 +272,38 @@ pub struct LocalImportResult {
 /// Managed state: the active download, used as a single-flight guard.
 #[derive(Default)]
 pub struct ModelsState(Mutex<Option<ModelProgress>>);
+
+/// Set once at startup when this process is the first launch after install
+/// (no previous `lastRunVersion` on disk). Consumed by the first-run OCR
+/// prompt so the "models not installed" toast appears only once.
+#[derive(Default)]
+pub struct FirstRunState(AtomicBool);
+
+impl FirstRunState {
+  pub fn set(&self, first_run: bool) {
+    self.0.store(first_run, Ordering::Relaxed);
+  }
+
+  /// Read and clear the flag.
+  pub fn take(&self) -> bool {
+    self.0.swap(false, Ordering::Relaxed)
+  }
+}
+
+/// Whether the PP-OCR tier the local engine resolves right now
+/// (`ocrModelSize`, small by default) is fully installed under
+/// `<install dir>/models`.
+pub fn ocr_model_installed(app: &AppHandle) -> bool {
+  let tier = settings::get_app_settings(app)
+    .map(|s| s.ocr_model_size)
+    .unwrap_or_default();
+  let id = format!("ocr.{}", tier.as_str());
+  GROUPS
+    .iter()
+    .find(|g| g.id == id)
+    .map(|g| group_dto(g).installed)
+    .unwrap_or(false)
+}
 
 // --- Status ---
 

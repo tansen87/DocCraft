@@ -68,7 +68,6 @@ const en = {
     "Please add and analyze at least one .md file containing tables",
   "toast.loadConfigFailed": "Failed to load configuration",
   "toast.readKeyFailed": "Failed to read API key",
-  "toast.configSaved": "Configuration saved",
   "toast.saveFailed": "Save failed",
   "toast.loadSettingsFailed": "Failed to load settings",
   "toast.concurrencySaved": "Concurrency settings saved",
@@ -129,6 +128,10 @@ const en = {
   "snip.disabledTitle": "OCR is disabled",
   "snip.disabledDesc":
     "Enable OCR in Settings before using screenshot recognition.",
+  "firstRun.ocrModelsTitle": "PP-OCR models not installed",
+  "firstRun.ocrModelsDesc":
+    "Image pages are recognized with the local PP-OCR engine by default. Download an OCR model in Settings → Models first.",
+  "firstRun.openSettings": "Open settings",
   "snip.pin": "Pin on top",
   "snip.unpin": "Unpin",
   "snip.close": "Close",
@@ -258,9 +261,8 @@ const en = {
   "settings.localOcrThreadsHint":
     "Inference threads for the local PaddleOCR engine (MNN). 0 = auto-detect from CPU cores",
   "settings.localOcrThreadsPlaceholder": "0 = auto",
-  "settings.save": "Save",
   "settings.threadsHint2":
-    "Keeping the default value of 1 is recommended; each task uses extra network requests when converting OCR documents.",
+    "Each task uses extra network requests when converting OCR documents.",
   "settings.cacheExtracted": "Cache extracted text",
   "settings.cacheExtractedDesc":
     "When enabled, store the decoded text of the current PDF in memory to accelerate PDF extraction",
@@ -460,8 +462,7 @@ const en = {
   "update.autoCheckDesc":
     "When enabled, automatically check for updates once per day after the application is launched",
   "update.source": "Update source",
-  "update.sourceDesc":
-    "Release channel used to check for and download updates",
+  "update.sourceDesc": "Release channel used to check for and download updates",
   "update.sourceGithub": "GitHub",
   "update.sourceGitee": "Gitee",
   "update.currentVersion": "Current version",
@@ -472,9 +473,6 @@ const en = {
   "settings.search": "Search settings",
   "settings.searchEmpty": "No matching settings",
   "settings.sectionPicker": "Choose a section",
-  "settings.allSaved": "All changes saved",
-  "settings.unsavedCount": "{count} unsaved",
-  "settings.discard": "Discard",
   "settings.subEngine": "Recognition engine",
   "settings.subLayout": "Layout analysis",
   "settings.subVendors": "Providers & keys",
@@ -594,7 +592,6 @@ const zh: Record<TranslationKey, string> = {
   "toast.noAvailableDocsDesc": "请先添加并解析至少一个含表格的 .md 文件",
   "toast.loadConfigFailed": "加载配置失败",
   "toast.readKeyFailed": "读取密钥失败",
-  "toast.configSaved": "配置已保存",
   "toast.saveFailed": "保存失败",
   "toast.loadSettingsFailed": "加载设置失败",
   "toast.concurrencySaved": "并发设置已保存",
@@ -652,6 +649,10 @@ const zh: Record<TranslationKey, string> = {
   "snip.color": "颜色",
   "snip.disabledTitle": "OCR 未启用",
   "snip.disabledDesc": "请先在设置中启用 OCR, 再使用截图识别",
+  "firstRun.ocrModelsTitle": "尚未安装 PP-OCR 模型",
+  "firstRun.ocrModelsDesc":
+    "默认使用本地 PP-OCR 识别图片页, 请先前往 设置 → 模型文件 下载 OCR 模型",
+  "firstRun.openSettings": "前往设置",
   "snip.pin": "钉住置顶",
   "snip.unpin": "取消置顶",
   "snip.close": "关闭",
@@ -772,16 +773,14 @@ const zh: Record<TranslationKey, string> = {
   "settings.localOcrThreadsHint":
     "本地 PaddleOCR 引擎(MNN)的推理线程数, 0 = 自动检测 CPU 核心数",
   "settings.localOcrThreadsPlaceholder": "0 = 自动",
-  "settings.save": "保存",
-  "settings.threadsHint2":
-    "建议保持默认值 1; 转换含 OCR 的文档时, 每个任务会额外占用网络请求",
+  "settings.threadsHint2": "转换含 OCR 的文档时, 每个任务会额外占用网络请求",
   "settings.cacheExtracted": "缓存提取文本",
   "settings.cacheExtractedDesc":
     "开启时, 将当前PDF解码后的文本驻留在内存中, 加速PDF提取",
   "settings.drawTable": "划线表格",
   "settings.singlePass": "PDF 单次解码",
   "settings.singlePassDesc":
-    "大文档只解码一次: 文本页由定位条目直接重建, 仅表格页/乱码页才走 pdf-inspector 的 markdown 解析。关闭则保持原来的两遍解析",
+    "大文档只解码一次: 文本页由定位条目直接重建, 仅表格页/乱码页才走 pdf-inspector 的 markdown 解析. 关闭则保持原来的两遍解析",
   "settings.excel": "Excel 导出",
   "settings.excelTablesOnly": "仅将表格转换为 Excel",
   "settings.excelTablesOnlyDesc":
@@ -845,7 +844,8 @@ const zh: Record<TranslationKey, string> = {
   "status.jumpPageAria": "跳转到页",
 
   "notice.failedPages": "{count} 页 OCR 失败, 已用占位注释替代",
-  "notice.slowConvert": "转换耗时 {seconds}s — 解析 {decode}s、逐页重建 {rebuild}s",
+  "notice.slowConvert":
+    "转换耗时 {seconds}s — 解析 {decode}s、逐页重建 {rebuild}s",
   "notice.cacheTooLarge": "该文档过大, 未保留缓存, 下次转换需要重新解析:",
   "notice.cachedSuffix": "（提取结果来自缓存）",
   "notice.skippedPages": "{count} 页因未配置 OCR 服务而被跳过",
@@ -969,9 +969,6 @@ const zh: Record<TranslationKey, string> = {
   "settings.search": "搜索设置",
   "settings.searchEmpty": "没有匹配的设置",
   "settings.sectionPicker": "选择设置章节",
-  "settings.allSaved": "所有更改已保存",
-  "settings.unsavedCount": "{count} 项未保存",
-  "settings.discard": "放弃",
   "settings.subEngine": "识别引擎",
   "settings.subLayout": "版面分析",
   "settings.subVendors": "供应商与密钥",
