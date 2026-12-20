@@ -153,7 +153,8 @@ export const importConfig = (path: string) =>
   invoke<ConfigImportResult>("import_config", { path });
 
 /** Trigger a release check and return the resulting snapshot. `force` skips
- *  the once-per-session guard (the manual header button passes true). */
+ *  the once-per-session guard (the manual header button passes true). The
+ *  automatic startup check itself runs at most once per local calendar day. */
 export const checkForUpdate = (force = true) =>
   invoke<UpdateSnapshot>("check_for_update", { force });
 

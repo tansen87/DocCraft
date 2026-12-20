@@ -487,8 +487,10 @@ async fn import_config(
 }
 
 /// Trigger a release check and return the resulting snapshot. `force` skips
-/// the once-per-session guard (the manual header button passes `true`).
-/// Network / parse failures are reported inside the snapshot, not as errors.
+/// the once-per-session guard (the manual header button passes `true`). The
+/// automatic startup check is additionally throttled to one attempt per local
+/// calendar day. Network / parse failures are reported inside the snapshot,
+/// not as errors.
 #[tauri::command]
 async fn check_for_update(
   app: tauri::AppHandle,

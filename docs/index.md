@@ -270,10 +270,13 @@ and Simplified Chinese - switchable at runtime.
   publishes signed artifacts to Gitee via `script/publish-gitee-release.mjs`
   (token from `GITEE_TOKEN` secret), see
   [design/00025_gitee-update-source.md](./design/00025_gitee-update-source.md).
-  It checks the GitHub release manifest
-  (`releases/latest/download/latest.json`) **once per session, ~3s after
-  startup**, off the render path, and pushes snapshots over `update://state`;
-  a small **green dot** on the header check button marks an available update.
+  It checks the release manifest (`releases/latest/download/latest.json`)
+  **at most once per local calendar day, ~3s after the first launch of that
+  day**, off the render path, and pushes snapshots over `update://state`;
+  the date of the last automatic check is persisted (`lastAutoCheckDate`), so
+  relaunching the app later the same day skips the request (a failed attempt
+  still counts as that day's check; manual checks remain available).
+  A small **green dot** on the header check button marks an available update.
   Clicking it opens a dialog with the release notes and an **"Update now"**
   button that downloads the installer, verifies its **minisign signature**
   against the public key bundled in `tauri.conf.json`, installs it
@@ -444,7 +447,7 @@ Commands (invoked from `src/lib/ipc.ts`):
 | `clear_usage_stats`  | -                                       | `void` (deletes the local usage log) |
 | `export_config`      | `{ path, includeSecrets }`              | `usize` - vendors written; keys plaintext only when opted in |
 | `import_config`      | `{ path }`                              | `ImportResult` (`vendorsImported`, `settingsApplied`); merges by id, applies settings with full side effects |
-| `check_for_update`   | `{ force? }` - `force` (default true) skips the once-per-session guard (manual button) | `UpdateSnapshot` (`phase`, `currentVersion`, `version`, `date`, `notes`, `releaseUrl`, `error`, `downloadedBytes`, `totalBytes`, `autoInstall`) |
+| `check_for_update`   | `{ force? }` - `force` (default true) skips the once-per-session guard (manual button); the automatic startup check itself runs at most once per local calendar day | `UpdateSnapshot` (`phase`, `currentVersion`, `version`, `date`, `notes`, `releaseUrl`, `error`, `downloadedBytes`, `totalBytes`, `autoInstall`) |
 | `update_now`         | -                                       | Downloads the announced installer, verifies its signature and installs it. On Windows the app exits while the installer runs (the call does not return); errors (download / verification / protected install dir) do |
 | `get_update_state`   | -                                       | `UpdateSnapshot` (current value, used for the first frame) |
 | `skip_update_version` | `{ version }`                          | `UpdateSnapshot` (phase becomes `skipped`) |
@@ -692,15 +695,19 @@ cargo check --manifest-path src-tauri/Cargo.toml
   - `writeNumeric` (default `false` - write plain integers / decimals /
     percentages as numeric Excel cells so they sort and sum; leading-zero and
     culturally formatted values always stay text)
-  - `autoCheckUpdate` (default `true` - run the release check once per session,
-    ~3s after startup, off the render path; the check only reports - the new
-    installer is downloaded from GitHub by hand)
+  - `autoCheckUpdate` (default `true` - run the startup release check at most
+    once per local calendar day, ~3s after the first launch of that day, off
+    the render path; later launches on the same day skip it; the check only
+    reports - the new installer is downloaded from GitHub by hand)
   - `updateSource` (default `"github"` - update release channel: `"github"` or
     `"gitee"`; see [design/00025_gitee-update-source.md](./design/00025_gitee-update-source.md))
   - `updateSkippedVersion` (default `""` - version the user asked not to be
     reminded about; the header dot stays hidden until something newer appears)
   - `lastRunVersion` (default `""` - internal bookkeeping: version recorded on
     the previous run, drives the one-shot "updated to vX.Y.Z" notice)
+  - `lastAutoCheckDate` (default `""` - internal bookkeeping: local calendar
+    date `YYYY-MM-DD` of the most recent automatic startup update check; the
+    automatic check is skipped when it already equals today)
 
 - `ocr-config.json` and `app-settings.json` live in the `data/` directory **next
   to the executable** (`<install dir>\data\`). The legacy

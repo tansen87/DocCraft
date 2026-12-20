@@ -140,7 +140,7 @@ The engine discovers any directory under `models/layout/` that contains a valid 
 - `ocr-config.json` — per-vendor name, base URL, protected API key, models.
 - `app-settings.json` — `maxConcurrent`, `cacheExtractedText`, `excelTablesOnly`, `stripMdSyntax`, `writeNumeric`, `ocrMode`, `screenshotHotkey`,
   `snipResultPopup`, `snipAutoCopy`, `snipResultOpacity`, `enableTray`, `textSeparator`, `paragraphMode`, `ocrTextCleanup`, `ocrLayoutMode`,
-  `ocrLayoutModel`, `layoutScoreThreshold`, `autoCheckUpdate`, `updateSkippedVersion`, `lastRunVersion`.
+  `ocrLayoutModel`, `layoutScoreThreshold`, `autoCheckUpdate`, `updateSkippedVersion`, `lastRunVersion`, `lastAutoCheckDate`.
 
 Both files live in the `data/` directory next to the executable (`<install dir>\data\` once
 installed); the legacy `doccraft_resources\data\` directory is migrated automatically on the

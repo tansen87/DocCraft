@@ -3,9 +3,11 @@
 //! Two responsibilities, both driven from here so the frontend never touches
 //! network or installer APIs:
 //!
-//! 1. **Report** - a release check runs once per session, ~3s after startup, on
-//!    a background thread (`lib.rs`), and pushes [`UpdateSnapshot`]s over
-//!    `update://state`. Available updates surface as a green dot.
+//! 1. **Report** - a release check runs at most once per local calendar day,
+//!    ~3s after the first launch of that day, on a background thread
+//!    (`lib.rs`), and pushes [`UpdateSnapshot`]s over `update://state`.
+//!    Launching the app again later the same day skips the request.
+//!    Available updates surface as a green dot.
 //! 2. **Apply** - `update_now` downloads the installer announced by the GitHub
 //!    release manifest and installs it. The package is verified against the
 //!    minisign public key baked into `tauri.conf.json`; `Update::download`
@@ -18,6 +20,8 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+#[cfg(not(windows))]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -143,7 +147,8 @@ pub struct UpdateState(Mutex<UpdateStateInner>);
 #[derive(Default)]
 struct UpdateStateInner {
   snapshot: Option<UpdateSnapshot>,
-  /// The startup check already ran (or was disabled) this session.
+  /// A check already ran (or the startup check was skipped/disabled) this
+  /// session, so non-forced calls return the cached snapshot.
   checked: bool,
   /// A check request is in flight (single-flight guard).
   in_flight: bool,
@@ -258,16 +263,81 @@ fn emit_state(app: &AppHandle, snapshot: &UpdateSnapshot) {
   }
 }
 
-/// Startup path: honour `autoCheckUpdate` and run the check once per session.
+/// Today's local calendar date as `YYYY-MM-DD`. Windows reads the system
+/// local time directly (no extra dependency); other platforms fall back to
+/// the UTC date derived from the Unix clock.
+fn local_date() -> String {
+  #[cfg(windows)]
+  {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    let mut st = SYSTEMTIME::default();
+    // SAFETY: `st` is a valid, writable SYSTEMTIME for the duration of the call.
+    unsafe { GetLocalTime(&mut st) };
+    format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay)
+  }
+  #[cfg(not(windows))]
+  {
+    let secs = SystemTime::now()
+      .duration_since(UNIX_EPOCH)
+      .map(|d| d.as_secs() as i64)
+      .unwrap_or(0);
+    date_from_unix_utc(secs)
+  }
+}
+
+/// `YYYY-MM-DD` of a Unix timestamp interpreted as UTC (Howard Hinnant's
+/// civil-from-days algorithm).
+#[cfg(any(not(windows), test))]
+fn date_from_unix_utc(secs: i64) -> String {
+  format_civil_days(secs.div_euclid(86_400))
+}
+
+/// Days since 1970-01-01 → `YYYY-MM-DD`.
+#[cfg(any(not(windows), test))]
+fn format_civil_days(days: i64) -> String {
+  let z = days + 719_468;
+  let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+  let doe = z - era * 146_097; // [0, 146096]
+  let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+  let y = yoe + era * 400;
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+  let mp = (5 * doy + 2) / 153; // [0, 11]
+  let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+  let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+  let y = if m <= 2 { y + 1 } else { y };
+  format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Mark this session's automatic check as resolved without touching the
+/// network, so any non-forced `check` returns the cached snapshot.
+fn mark_checked(app: &AppHandle) {
+  let state = app.state::<UpdateState>();
+  let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+  guard.checked = true;
+}
+
+/// Startup path: honour `autoCheckUpdate` and run the automatic check at most
+/// once per local calendar day. The date of the last automatic attempt is
+/// persisted as `lastAutoCheckDate`, so relaunching the app later the same
+/// day skips the request; a new day (or a failed settings load) checks again.
 pub async fn startup_check(app: AppHandle) {
-  let enabled = settings::get_app_settings(&app)
-    .map(|s| s.auto_check_update)
-    .unwrap_or(true);
-  if !enabled {
-    let state = app.state::<UpdateState>();
-    let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
-    guard.checked = true;
+  let mut settings = settings::get_app_settings(&app).unwrap_or_default();
+  if !settings.auto_check_update {
+    mark_checked(&app);
     return;
+  }
+  let today = local_date();
+  if settings.last_auto_check_date == today {
+    mark_checked(&app);
+    return;
+  }
+  // Record the day before sending the request: an offline / failed attempt
+  // still counts as the day's one automatic check (manual checks stay
+  // available from the header button).
+  settings.last_auto_check_date = today;
+  if let Err(e) = settings::set_app_settings(&app, settings) {
+    eprintln!("Failed to record the last automatic update check date: {e}");
   }
   let _ = check(&app, false).await;
 }
@@ -413,8 +483,10 @@ fn describe_fetch_error(error: FetchError, source: UpdateSource) -> (String, Opt
 }
 
 /// Run a release check. `force` bypasses the once-per-session guard (manual
-/// button); non-forced calls return the cached snapshot when the startup check
-/// already ran. Never returns an error: failures land in `snapshot.error`.
+/// button); non-forced calls return the cached snapshot when a check already
+/// ran this session (the startup path additionally throttles itself to one
+/// attempt per local calendar day). Never returns an error: failures land in
+/// `snapshot.error`.
 ///
 /// **Single-flight**: while another check (normally the startup one, ~3s after
 /// launch) is running this returns the *current* snapshot - `phase:
@@ -726,8 +798,15 @@ pub fn take_version_notice(app: &AppHandle) -> Option<VersionNotice> {
 
 #[cfg(test)]
 mod tests {
-  use super::path_is_inside;
+  use super::{date_from_unix_utc, path_is_inside};
   use std::path::Path;
+
+  #[test]
+  fn formats_utc_calendar_dates() {
+    assert_eq!(date_from_unix_utc(0), "1970-01-01");
+    assert_eq!(date_from_unix_utc(1_709_164_800), "2024-02-29");
+    assert_eq!(date_from_unix_utc(1_767_225_600), "2026-01-01");
+  }
 
   #[test]
   fn recognises_protected_install_locations() {

@@ -304,6 +304,7 @@ export function SettingsView() {
   const [updateExtras, setUpdateExtras] = useState({
     skippedVersion: "",
     lastRunVersion: "",
+    lastAutoCheckDate: "",
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -367,6 +368,7 @@ export function SettingsView() {
         setUpdateExtras({
           skippedVersion: settings.updateSkippedVersion ?? "",
           lastRunVersion: settings.lastRunVersion ?? "",
+          lastAutoCheckDate: settings.lastAutoCheckDate ?? "",
         });
         setUsageStats(usage);
         setLoaded(true);
@@ -451,6 +453,7 @@ export function SettingsView() {
       updateSource,
       updateSkippedVersion: updateExtras.skippedVersion,
       lastRunVersion: updateExtras.lastRunVersion,
+      lastAutoCheckDate: updateExtras.lastAutoCheckDate,
     };
     try {
       await Promise.all([

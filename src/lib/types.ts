@@ -226,9 +226,10 @@ export interface AppSettings {
    */
   writeNumeric?: boolean;
   /**
-   * Run the release check once per session, ~3s after startup
-   * (docs/design/00020). The check only *reports*: the new version is
-   * downloaded and installed by hand from the GitHub release page.
+   * Run the startup release check at most once per local calendar day, ~3s
+   * after the first launch of that day (docs/design/00020). The check only
+   * *reports*: the new version is downloaded and installed by hand from the
+   * GitHub release page.
    */
   autoCheckUpdate?: boolean;
   /** Release channel for update checks / downloads: "github" (default) or "gitee". */
@@ -237,6 +238,8 @@ export interface AppSettings {
   updateSkippedVersion?: string;
   /** Version recorded on the previous run (internal: drives the "updated to" toast). */
   lastRunVersion?: string;
+  /** Local date (YYYY-MM-DD) of the last automatic update check (internal: one check per day). */
+  lastAutoCheckDate?: string;
 }
 
 export type OcrMode =

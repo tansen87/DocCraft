@@ -140,7 +140,7 @@ models/layout/PP-DocLayoutV3/layout-meta.json
 ## 配置
 
 - `ocr-config.json`: 每个供应商的名称、Base URL、受保护的 API Key、模型列表.
-- `app-settings.json`: `maxConcurrent`(最大并发数)、`cacheExtractedText`(缓存提取文本)、`excelTablesOnly`(Excel 仅导出表格)、`stripMdSyntax`(剥离 Markdown 语法)、`writeNumeric`(数值单元格)、`ocrMode`(OCR 模式)、`screenshotHotkey`(截图快捷键)、`snipResultPopup`(截图结果弹窗)、`snipAutoCopy`(自动复制)、`snipResultOpacity`(结果窗透明度)、`enableTray`(启用托盘)、`textSeparator`(文本分隔符)、`paragraphMode`(段落合并策略)、`ocrTextCleanup`(OCR 文本清理)、`ocrLayoutMode`(版面分析模式)、`ocrLayoutModel`(版面分析模型)、`layoutScoreThreshold`(版面置信度阈值)、`autoCheckUpdate`(启动时检查更新)、`updateSkippedVersion`(跳过的版本)、`lastRunVersion`(上次运行版本).
+- `app-settings.json`: `maxConcurrent`(最大并发数)、`cacheExtractedText`(缓存提取文本)、`excelTablesOnly`(Excel 仅导出表格)、`stripMdSyntax`(剥离 Markdown 语法)、`writeNumeric`(数值单元格)、`ocrMode`(OCR 模式)、`screenshotHotkey`(截图快捷键)、`snipResultPopup`(截图结果弹窗)、`snipAutoCopy`(自动复制)、`snipResultOpacity`(结果窗透明度)、`enableTray`(启用托盘)、`textSeparator`(文本分隔符)、`paragraphMode`(段落合并策略)、`ocrTextCleanup`(OCR 文本清理)、`ocrLayoutMode`(版面分析模式)、`ocrLayoutModel`(版面分析模型)、`layoutScoreThreshold`(版面置信度阈值)、`autoCheckUpdate`(每天首次启动时检查更新)、`updateSkippedVersion`(跳过的版本)、`lastRunVersion`(上次运行版本)、`lastAutoCheckDate`(上次自动检查更新日期).
 
 > 上述两个文件位于**与 exe 同级的 `data/` 目录**(安装后即 `<安装目录>\data\`),旧版的 `doccraft_resources\data\` 会在首次启动时自动迁移.
 

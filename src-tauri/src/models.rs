@@ -530,7 +530,8 @@ pub struct AppSettings {
   /// (docs/design/00017 P1-3). Default off.
   #[serde(default)]
   pub write_numeric: bool,
-  /// Run the release check once per session, ~3s after startup
+  /// Run the startup release check at most once per local calendar day, ~3s
+  /// after the first launch of that day
   /// (docs/design/00020_update-check-and-install-layout.md). The check only
   /// *reports*: the update package is downloaded and installed by hand from
   /// the GitHub release page.
@@ -548,6 +549,11 @@ pub struct AppSettings {
   /// to announce a completed (manual) upgrade once.
   #[serde(default)]
   pub last_run_version: String,
+  /// Local calendar date (`YYYY-MM-DD`) of the most recent automatic startup
+  /// update check; internal bookkeeping that throttles the automatic check to
+  /// one attempt per day. Empty when no automatic check has run yet.
+  #[serde(default)]
+  pub last_auto_check_date: String,
 }
 
 /// How extracted text lines are joined into paragraphs (PDF text pages and
@@ -1012,6 +1018,7 @@ impl Default for AppSettings {
       update_source: UpdateSource::default(),
       update_skipped_version: String::new(),
       last_run_version: String::new(),
+      last_auto_check_date: String::new(),
     }
   }
 }

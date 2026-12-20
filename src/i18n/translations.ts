@@ -458,7 +458,7 @@ const en = {
   "update.justUpdated": "Updated to v{version}",
   "update.autoCheck": "Automatically check for updates",
   "update.autoCheckDesc":
-    "When enabled, automatically check for updates every time the application is launched",
+    "When enabled, automatically check for updates once per day after the application is launched",
   "update.source": "Update source",
   "update.sourceDesc":
     "Release channel used to check for and download updates",
@@ -956,7 +956,7 @@ const zh: Record<TranslationKey, string> = {
   "update.later": "稍后",
   "update.justUpdated": "已更新到 v{version}",
   "update.autoCheck": "自动检查更新",
-  "update.autoCheckDesc": "开启时, 每次启动应用时自动检查更新",
+  "update.autoCheckDesc": "开启时, 每天启动应用后只自动检查一次更新",
   "update.source": "更新源",
   "update.sourceDesc": "检查与下载更新所使用的发布渠道",
   "update.sourceGithub": "GitHub",
