@@ -242,7 +242,7 @@ and Simplified Chinese - switchable at runtime.
   navigation (one entry per
   card, in card order) with a `Ctrl K` filter that matches the settings' own
   text - row labels, descriptions and the current option values inside the
-  controls - not just the eleven card titles; results are listed as
+  controls - not just the card titles; results are listed as
   `card › row` and jumping to one scrolls the row into view and highlights it
   briefly. Sections are rendered as
   **one card each** with a sticky head and hairline-separated rows ("Soft
@@ -254,7 +254,11 @@ and Simplified Chinese - switchable at runtime.
   ~600 ms after the last change, serialized so overlapping saves never race;
   a failed write raises an error toast) - there is no save bar or manual save
   button. Below 768 px the sidebar gives way to a section picker. A **usage
-  statistics** card displays local conversion counters.
+  statistics** card displays local conversion counters. The final **About** card
+  shows the app name and current version, then the release-check rows (update
+  source, startup auto-check, skipped version - merged from the former
+  standalone update card), then GitHub / Gitee repository links with their
+  brand icons, ending with `© <year> tansen` and the MIT license.
 - **Config backup & restore** - export all app settings plus OCR vendors
   into one JSON file (API keys excluded by default; including them stores
   plaintext after an explicit warning), and import such a file again:
