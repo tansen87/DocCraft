@@ -77,8 +77,8 @@ and Simplified Chinese - switchable at runtime.
   page numbers). Exclusions can be applied per-page or to all pages at once.
   Both `convert_pdf` and the hybrid session path accept an `exclusions`
   payload. See [design/00010_pdf-exclude-region.md](./design/00010_pdf-exclude-region.md).
-- **Watermark filtering (opt-in)** - when `stripWatermark` is enabled
-  (default off), text watermarks are removed from the PDF output: diagonal /
+- **Watermark filtering (on by default)** - when `stripWatermark` is enabled
+  (default on), text watermarks are removed from the PDF output: diagonal /
   vertical rotation, pale or oversized text and cross-page repeated anchored
   strings are detected document-wide from pdf-inspector's positioned items
   (`core/watermark.rs`), dropped at item level on text pages and draw-table
@@ -693,7 +693,7 @@ cargo check --manifest-path src-tauri/Cargo.toml
     the paragraph policy: strip zero-width / BOM characters, collapse
     whitespace runs incl. full-width U+3000, normalize CJK ↔ Latin/digit
     spacing)
-  - `stripWatermark` (default `false` - filter text watermarks out of PDF
+  - `stripWatermark` (default `true` - filter text watermarks out of PDF
     output; see [design/00023_pdf-watermark-removal.md](./design/00023_pdf-watermark-removal.md))
   - `watermarkKeywords` (default `[]` - watermark keywords matched
     case-insensitively as substrings; a hit is always removed)

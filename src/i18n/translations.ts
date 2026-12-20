@@ -143,10 +143,10 @@ const en = {
     "When enabled, copy the recognition result to the clipboard",
   "settings.snipResultOpacity": "Identify window opacity",
   "settings.snipResultOpacityDesc":
-    "Background transparency of the result window (0 = fully transparent, 100 = fully opaque)",
+    "Background transparency of the result window",
   "settings.mainWindowOpacity": "Background transparency",
   "settings.mainWindowOpacityDesc":
-    "Background transparency of the main window (0 = fully transparent, 100 = fully opaque)",
+    "Background transparency of the main window",
   "settings.glass": "Interface adjustment",
   "settings.glassBlur": "Gaussian blur",
   "settings.glassBlurDesc": "Frosted-glass blur on the main and result windows",
@@ -158,10 +158,10 @@ const en = {
   "settings.textAndLineBreak": "Text & Line Breaks",
   "settings.stripWatermark": "Filter watermarks",
   "settings.stripWatermarkDesc":
-    "Remove text watermarks from PDF output. Normal content is kept; a single horizontal watermark can be listed below",
+    "When enabled, remove text watermarks from PDF output",
   "settings.watermarkKeywords": "Watermark keywords",
   "settings.watermarkKeywordsDesc":
-    "Text to always remove, one per line or comma-separated (case-insensitive)",
+    "Text to always remove, one per line or comma-separated",
   "settings.watermarkKeywordsPlaceholder": "e.g. CONFIDENTIAL, 内部资料",
   "settings.paragraphMode": "Paragraph line breaks",
   "settings.paragraphMode.smart": "Smart merge",
@@ -190,8 +190,7 @@ const en = {
   "settings.threads": "Concurrency",
   "settings.ocrEnabled": "OCR Mode",
   "settings.ocrTextCleanup": "Clean OCR text",
-  "settings.ocrTextCleanupDesc":
-    "When enabled, normalize raw OCR output (strip zero-width/BOM characters, collapse in-line whitespace runs to one space, and add a space between CJK and Latin text)",
+  "settings.ocrTextCleanupDesc": "When enabled, normalize raw OCR output",
   "settings.ocrModelSize": "Recognition model",
   "settings.ocrModelSize.tiny": "Tiny - faster",
   "settings.ocrModelSize.small": "Small - balanced",
@@ -213,18 +212,18 @@ const en = {
     "Keep the current Y→X line output - no layout analysis",
   "settings.ocrLayoutMode.paddle": "Paddle",
   "settings.ocrLayoutMode.paddleDesc":
-    "Paddle layout model (MNN). Uses plain Y→X output when the model is not bundled",
+    "Paddle layout model (MNN) - preserves the reading order of complex layouts",
   "settings.ocrLayoutModel": "Layout model",
   "settings.ocrLayoutModelDesc":
-    "Model pool under models/layout - pick the model that matches your document type",
+    "Pick the layout model that matches your document type",
   "settings.layoutModelDesc.PP-DocLayoutV3":
-    "DETR layout module for PaddleOCR-VL (25 classes, 800x800) - multi-point boxes and reading order for skewed / curved / photographed documents",
+    "skewed, curved, photographed documents",
   "settings.layoutModelMissing": "model files not installed",
   "settings.layoutScoreThreshold": "Score threshold",
   "settings.layoutScoreThresholdDesc": "Detection confidence threshold (0-1)",
   "settings.layoutDropHeaderFooter": "Filter header/footer",
   "settings.layoutDropHeaderFooterDesc":
-    "When enabled, drop page header/footer regions instead of keeping them as HTML comments",
+    "When enabled, drop page header/footer regions",
   "settings.aiOcrPrompt": "AI document OCR prompt",
   "settings.aiOcrPromptDesc":
     "Custom instructions sent to the AI vision model for PDF pages, images and screenshots. Leave empty to use the built-in default",
@@ -259,7 +258,7 @@ const en = {
   "settings.threadPlaceholder": "Enter thread count (e.g. 1)",
   "settings.localOcrThreads": "Local OCR threads",
   "settings.localOcrThreadsHint":
-    "Inference threads for the local PaddleOCR engine (MNN). 0 = auto-detect from CPU cores",
+    "Inference threads for the local PaddleOCR engine (0 = auto-detect)",
   "settings.localOcrThreadsPlaceholder": "0 = auto",
   "settings.threadsHint2":
     "Each task uses extra network requests when converting OCR documents.",
@@ -268,18 +267,17 @@ const en = {
     "When enabled, store the decoded text of the current PDF in memory to accelerate PDF extraction",
   "settings.drawTable": "Draw Table",
   "settings.singlePass": "Single-pass PDF extraction",
-  "settings.singlePassDesc":
-    "Decode large PDFs once: text pages are rebuilt from the positioned items and pdf-inspector's markdown pass runs only for table or unreadable pages. Turn off for the exact two-pass output",
+  "settings.singlePassDesc": "When enabled, decode large PDFs once",
   "settings.excel": "Excel Export",
   "settings.excelTablesOnly": "Only convert tables to Excel",
   "settings.excelTablesOnlyDesc":
-    "When enabled, only export GFM tables from the document; After closing, the entire document content (tables and plain text) will be written to Excel",
+    "When enabled, only export GFM tables from the document",
   "settings.stripMdSyntax": "Strip markdown syntax",
   "settings.stripMdSyntaxDesc":
-    "When enabled, remove emphasis/code/link syntax (**bold**, `code`, [text](url)) from cells when writing Excel",
+    "When enabled, remove emphasis/code/link syntax",
   "settings.writeNumeric": "Write numbers as numbers",
   "settings.writeNumericDesc":
-    "When enabled, write plain integers/decimals/percentages as numeric cells; leading-zero and formatted values stay text",
+    "When enabled, write plain integers/decimals/percentages as numeric cells",
 
   "toolbar.remove": "Remove",
   "toolbar.drawTable": "Draw Table",
@@ -477,23 +475,6 @@ const en = {
   "settings.subLayout": "Layout analysis",
   "settings.subVendors": "Providers & keys",
   "settings.subPrompts": "Custom prompts",
-  "settings.subPromptsHint": "empty = built-in default",
-  "settings.sectionHint.ocr": "Engine, layout analysis and custom prompts",
-  "settings.sectionHint.models":
-    "Not bundled - download on demand or import local files",
-  "settings.sectionHint.snip": "Global hotkey and what happens after a capture",
-  "settings.sectionHint.textSep":
-    "How extracted lines and same-line blocks are joined",
-  "settings.sectionHint.draw":
-    "Caching while extracting tables from drawn lines",
-  "settings.sectionHint.excel": "How markdown tables are written to Excel",
-  "settings.sectionHint.threads": "Parallelism for batches and local OCR",
-  "settings.sectionHint.appearance":
-    "Glass blur, window opacity and the tray icon",
-  "settings.sectionHint.backup": "Export or restore all settings and providers",
-  "settings.sectionHint.stats": "Usage counters stored on this device only",
-  "settings.sectionHint.update":
-    "Current version, auto-check and the skipped release",
   "settings.modelFiles": "Models",
   "settings.modelGroupOcrTiny": "OCR model · Tiny",
   "settings.modelGroupOcrSmall": "OCR model · Small",
@@ -661,11 +642,9 @@ const zh: Record<TranslationKey, string> = {
   "settings.snipAutoCopy": "复制识别结果",
   "settings.snipAutoCopyDesc": "开启时, 将识别结果复制到剪贴板",
   "settings.snipResultOpacity": "识别窗口透明度",
-  "settings.snipResultOpacityDesc":
-    "识别窗口背景的透明度 (0 = 完全透明, 100 = 完全不透明)",
+  "settings.snipResultOpacityDesc": "识别窗口背景的透明度",
   "settings.mainWindowOpacity": "背景透明度",
-  "settings.mainWindowOpacityDesc":
-    "主窗口背景的透明度 (0 = 完全透明, 100 = 完全不透明)",
+  "settings.mainWindowOpacityDesc": "主窗口背景的透明度",
   "settings.glass": "界面调节",
   "settings.glassBlur": "高斯模糊",
   "settings.glassBlurDesc": "主窗口与识别窗口的毛玻璃模糊效果",
@@ -675,11 +654,9 @@ const zh: Record<TranslationKey, string> = {
   "settings.textSeparatorDesc": "用于连接同一行内 OCR 文本块的字符",
   "settings.textAndLineBreak": "文本与换行",
   "settings.stripWatermark": "过滤水印",
-  "settings.stripWatermarkDesc":
-    "从 PDF 解析结果中去除文字水印. 正常内容会保留; 单页横排水印可在下方填写关键词",
+  "settings.stripWatermarkDesc": "开启时, 从 PDF 解析结果中去除文字水印",
   "settings.watermarkKeywords": "水印关键词",
-  "settings.watermarkKeywordsDesc":
-    "始终删除的水印文字，每行一个或用逗号分隔（不区分大小写）",
+  "settings.watermarkKeywordsDesc": "始终删除的水印文字, 每行一个或用逗号分隔",
   "settings.watermarkKeywordsPlaceholder": "例如: CONFIDENTIAL、内部资料",
   "settings.paragraphMode": "段落换行模式",
   "settings.paragraphMode.smart": "智能合并",
@@ -691,7 +668,7 @@ const zh: Record<TranslationKey, string> = {
   "settings.paragraphMode.guidedDesc":
     "仅合并竖线间选中的列的折行文本; 未选择任何列时保持逐行",
   "settings.tray": "系统托盘",
-  "settings.trayDesc": "开启时,显示系统托盘图标",
+  "settings.trayDesc": "开启时, 显示系统托盘图标",
   "settings.hotkeyPlaceholder": "点击录入快捷键",
   "settings.hotkeyRecording": "按下任意键",
   "tooltip.exportMerged": "将所有识别成功的图片导出为一个 Markdown 文件",
@@ -706,8 +683,7 @@ const zh: Record<TranslationKey, string> = {
   "settings.threads": "并发与性能",
   "settings.ocrEnabled": "OCR 模式",
   "settings.ocrTextCleanup": "清理 OCR 文本",
-  "settings.ocrTextCleanupDesc":
-    "开启时, 规整 OCR 原始输出 (去除零宽字符与 BOM, 将行内连续空白压缩为单个空格, 在 CJK 与拉丁/数字之间补一个空格)",
+  "settings.ocrTextCleanupDesc": "开启时, 规整 OCR 原始输出",
   "settings.ocrModelSize": "识别模型",
   "settings.ocrModelSize.tiny": "tiny - 更快",
   "settings.ocrModelSize.small": "small - 均衡",
@@ -727,18 +703,15 @@ const zh: Record<TranslationKey, string> = {
   "settings.ocrLayoutMode.offDesc": "保持现状的 Y→X 拼行输出, 不做版面分析",
   "settings.ocrLayoutMode.paddle": "Paddle",
   "settings.ocrLayoutMode.paddleDesc":
-    "Paddle 版面模型(MNN). 模型未捆绑时自动降级为纯 Y→X 输出",
+    "Paddle 版面模型(MNN), 保持复杂版面的阅读顺序",
   "settings.ocrLayoutModel": "版面模型",
-  "settings.ocrLayoutModelDesc":
-    "模型池位于 models/layout, 按文档类型选择最合适的模型",
-  "settings.layoutModelDesc.PP-DocLayoutV3":
-    "PaddleOCR-VL 统一版面模块(25类, 800x800) - 多点多边形框与阅读顺序, 适合倾斜/弯曲/翻拍文档",
+  "settings.ocrLayoutModelDesc": "按文档类型选择最合适的版面模型",
+  "settings.layoutModelDesc.PP-DocLayoutV3": "适合倾斜, 弯曲, 翻拍文档",
   "settings.layoutModelMissing": "未安装模型文件",
   "settings.layoutScoreThreshold": "置信度阈值",
   "settings.layoutScoreThresholdDesc": "版面检测置信度阈值 (0-1)",
   "settings.layoutDropHeaderFooter": "过滤页眉页脚",
-  "settings.layoutDropHeaderFooterDesc":
-    "开启时, 丢弃页眉/页脚区域, 而不是以HTML注释形式保留",
+  "settings.layoutDropHeaderFooterDesc": "开启时, 丢弃页眉/页脚区域",
   "settings.aiOcrPrompt": "AI 文档 OCR 提示词",
   "settings.aiOcrPromptDesc":
     "发送给 AI 视觉模型用于 PDF 页面/图片/截图 OCR 的自定义指令. 留空使用内置默认提示词",
@@ -771,7 +744,7 @@ const zh: Record<TranslationKey, string> = {
   "settings.threadPlaceholder": "请输入线程数(e.g. 1)",
   "settings.localOcrThreads": "本地 OCR 线程数",
   "settings.localOcrThreadsHint":
-    "本地 PaddleOCR 引擎(MNN)的推理线程数, 0 = 自动检测 CPU 核心数",
+    "本地 PaddleOCR 引擎的推理线程数 (0 = 自动检测)",
   "settings.localOcrThreadsPlaceholder": "0 = 自动",
   "settings.threadsHint2": "转换含 OCR 的文档时, 每个任务会额外占用网络请求",
   "settings.cacheExtracted": "缓存提取文本",
@@ -779,18 +752,14 @@ const zh: Record<TranslationKey, string> = {
     "开启时, 将当前PDF解码后的文本驻留在内存中, 加速PDF提取",
   "settings.drawTable": "划线表格",
   "settings.singlePass": "PDF 单次解码",
-  "settings.singlePassDesc":
-    "大文档只解码一次: 文本页由定位条目直接重建, 仅表格页/乱码页才走 pdf-inspector 的 markdown 解析. 关闭则保持原来的两遍解析",
+  "settings.singlePassDesc": "开启时, 大文档只解码一次",
   "settings.excel": "Excel 导出",
   "settings.excelTablesOnly": "仅将表格转换为 Excel",
-  "settings.excelTablesOnlyDesc":
-    "开启时, 只导出文档中的 GFM 表格; 关闭后会将整个文档内容(表格和普通文本)都写入 Excel",
+  "settings.excelTablesOnlyDesc": "开启时, 只导出文档中的 GFM 表格",
   "settings.stripMdSyntax": "剥离 Markdown 语法",
-  "settings.stripMdSyntaxDesc":
-    "开启时, 写入 Excel 移除行内 Markdown 语法(**加粗**,`代码`,[链接](url))",
+  "settings.stripMdSyntaxDesc": "开启时, 写入 Excel 移除行内 Markdown 语法",
   "settings.writeNumeric": "数字按数值写入",
-  "settings.writeNumericDesc":
-    "开启时, 将纯整数/小数/百分比写成数值单元格; 前导零及带格式的值仍保持文本",
+  "settings.writeNumericDesc": "开启时, 将纯整数/小数/百分比写成数值单元格",
 
   "toolbar.remove": "移除",
   "toolbar.drawTable": "划线表格",
@@ -973,18 +942,6 @@ const zh: Record<TranslationKey, string> = {
   "settings.subLayout": "版面分析",
   "settings.subVendors": "供应商与密钥",
   "settings.subPrompts": "自定义提示词",
-  "settings.subPromptsHint": "留空使用内置默认",
-  "settings.sectionHint.ocr": "识别引擎, 版面分析与自定义提示词",
-  "settings.sectionHint.models": "不随安装包分发, 按需下载或导入本地文件",
-  "settings.sectionHint.snip": "全局快捷键, 以及截图识别之后的行为",
-  "settings.sectionHint.textSep": "提取文本如何拼行, 同一行内的块如何连接",
-  "settings.sectionHint.draw": "划线提取表格时的文本缓存策略",
-  "settings.sectionHint.excel": "Markdown 表格写入 Excel 的方式",
-  "settings.sectionHint.threads": "批量转换与本地 OCR 的并行度",
-  "settings.sectionHint.appearance": "毛玻璃模糊, 窗口透明度与托盘图标",
-  "settings.sectionHint.backup": "导出或恢复全部设置与服务配置",
-  "settings.sectionHint.stats": "只保存在本机的使用统计",
-  "settings.sectionHint.update": "当前版本, 自动检查与已跳过的版本",
   "settings.modelFiles": "模型文件",
   "settings.modelGroupOcrTiny": "OCR 模型 · Tiny",
   "settings.modelGroupOcrSmall": "OCR 模型 · Small",

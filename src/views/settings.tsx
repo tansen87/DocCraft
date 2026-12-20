@@ -216,7 +216,7 @@ export function SettingsView() {
   const [writeNumeric, setWriteNumeric] = useState(false);
   const [textSeparator, setTextSeparator] = useState(" ");
   const [paragraphMode, setParagraphMode] = useState<ParagraphMode>("guided");
-  const [stripWatermark, setStripWatermark] = useState(false);
+  const [stripWatermark, setStripWatermark] = useState(true);
   const [watermarkKeywords, setWatermarkKeywords] = useState("");
   const [aiOcrPrompt, setAiOcrPrompt] = useState("");
   const [drawTablePrompt, setDrawTablePrompt] = useState("");
@@ -286,7 +286,7 @@ export function SettingsView() {
         setStripMdSyntax(settings.stripMdSyntax ?? false);
         setWriteNumeric(settings.writeNumeric ?? false);
         setTextSeparator(settings.textSeparator);
-        setStripWatermark(settings.stripWatermark ?? false);
+        setStripWatermark(settings.stripWatermark ?? true);
         setWatermarkKeywords((settings.watermarkKeywords ?? []).join("\n"));
         setParagraphMode(
           settings.paragraphMode === "smart" ||
@@ -764,17 +764,11 @@ export function SettingsView() {
               {/* Models first: without them the local engine cannot run, so the
                   prerequisite sits above the engine it belongs to. */}
               <section id="settings-models" className={SECTION_CARD}>
-                <SectionHeader
-                  title={t("settings.modelFiles")}
-                  hint={t("settings.sectionHint.models")}
-                />
+                <SectionHeader title={t("settings.modelFiles")} />
                 <ModelsPanel />
               </section>
               <section id="settings-ocr" className={SECTION_CARD}>
-                <SectionHeader
-                  title={t("settings.ocr")}
-                  hint={t("settings.sectionHint.ocr")}
-                />
+                <SectionHeader title={t("settings.ocr")} />
                 <OcrSettingsPanel
                   vendors={vendors}
                   onChange={(updater) => {
@@ -831,10 +825,7 @@ export function SettingsView() {
                 />
               </section>
               <section id="settings-snip" className={SECTION_CARD}>
-                <SectionHeader
-                  title={t("snip.capture")}
-                  hint={t("settings.sectionHint.snip")}
-                />
+                <SectionHeader title={t("snip.capture")} />
                 <SnipSettingsPanel
                   value={screenshotHotkey}
                   onChange={(v) => {
@@ -855,10 +846,7 @@ export function SettingsView() {
                 />
               </section>
               <section id="settings-textSep" className={SECTION_CARD}>
-                <SectionHeader
-                  title={t("settings.textAndLineBreak")}
-                  hint={t("settings.sectionHint.textSep")}
-                />
+                <SectionHeader title={t("settings.textAndLineBreak")} />
                 <ParagraphModeSettingsPanel
                   value={paragraphMode}
                   onChange={(v) => {
@@ -890,10 +878,7 @@ export function SettingsView() {
                 />
               </section>
               <section id="settings-draw" className={SECTION_CARD}>
-                <SectionHeader
-                  title={t("settings.drawTable")}
-                  hint={t("settings.sectionHint.draw")}
-                />
+                <SectionHeader title={t("settings.drawTable")} />
                 <DrawSettingsPanel
                   value={cacheExtracted}
                   onChange={(v) => {
@@ -909,10 +894,7 @@ export function SettingsView() {
                 />
               </section>
               <section id="settings-excel" className={SECTION_CARD}>
-                <SectionHeader
-                  title={t("settings.excel")}
-                  hint={t("settings.sectionHint.excel")}
-                />
+                <SectionHeader title={t("settings.excel")} />
                 <ExcelSettingsPanel
                   value={excelTablesOnly}
                   onChange={(v) => {
@@ -933,10 +915,7 @@ export function SettingsView() {
                 />
               </section>
               <section id="settings-threads" className={SECTION_CARD}>
-                <SectionHeader
-                  title={t("settings.threads")}
-                  hint={t("settings.sectionHint.threads")}
-                />
+                <SectionHeader title={t("settings.threads")} />
                 <ThreadSettingsPanel
                   value={maxConcurrent}
                   onChange={(n) => {
@@ -952,20 +931,14 @@ export function SettingsView() {
                 />
               </section>
               <section id="settings-backup" className={SECTION_CARD}>
-                <SectionHeader
-                  title={t("settings.backup")}
-                  hint={t("settings.sectionHint.backup")}
-                />
+                <SectionHeader title={t("settings.backup")} />
                 <BackupPanel
                   busy={loading}
                   onImported={() => setReloadKey((k) => k + 1)}
                 />
               </section>
               <section id="settings-stats" className={SECTION_CARD}>
-                <SectionHeader
-                  title={t("settings.stats")}
-                  hint={t("settings.sectionHint.stats")}
-                />
+                <SectionHeader title={t("settings.stats")} />
                 <UsageStatsPanel
                   stats={usageStats}
                   busy={loading}
@@ -973,10 +946,7 @@ export function SettingsView() {
                 />
               </section>
               <section id="settings-appearance" className={SECTION_CARD}>
-                <SectionHeader
-                  title={t("settings.appearance")}
-                  hint={t("settings.sectionHint.appearance")}
-                />
+                <SectionHeader title={t("settings.appearance")} />
                 <GlassSettingsPanel
                   blurEnabled={glassBlurEnabled}
                   onBlurEnabledChange={(v) => {
@@ -1024,10 +994,7 @@ export function SettingsView() {
                 />
               </section>
               <section id="settings-update" className={SECTION_CARD}>
-                <SectionHeader
-                  title={t("settings.update")}
-                  hint={t("settings.sectionHint.update")}
-                />
+                <SectionHeader title={t("settings.update")} />
                 <UpdateSettingsPanel
                   autoCheck={autoCheckUpdate}
                   onAutoCheckChange={(v) => {
@@ -1074,11 +1041,9 @@ function Panel({
 /** Second-level label inside a card (engine / layout / providers / prompts). */
 function SubSection({
   label,
-  hint,
   first,
 }: {
   label: string;
-  hint?: string;
   /** The first sub-section in a card has no top hairline. */
   first?: boolean;
 }) {
@@ -1086,7 +1051,6 @@ function SubSection({
     <div
       data-setting-row
       data-setting-label={label}
-      data-setting-desc={hint}
       className={cn(
         "flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-4 pb-1 pt-3",
         !first && "border-t border-border",
@@ -1095,11 +1059,6 @@ function SubSection({
       <span className="text-[11px] font-medium text-muted-foreground">
         {label}
       </span>
-      {hint ? (
-        <span className="font-mono text-[10.5px] text-muted-foreground/80">
-          {hint}
-        </span>
-      ) : null}
     </div>
   );
 }
@@ -1143,15 +1102,14 @@ function SettingRow({
   );
 }
 
-/** Sticky card head: section title + a one-line summary of what lives inside. */
-function SectionHeader({ title, hint }: { title: string; hint?: string }) {
+/** Sticky card head: section title only. */
+function SectionHeader({ title }: { title: string }) {
   return (
     // Solid background, no backdrop-filter: a sticky band that samples the
     // rows scrolling underneath needs a compositing pass this WebView already
     // does for the window glass, and a solid head is the conventional look.
-    // Title and summary share one line, so the head costs 40px instead of two
-    // stacked lines. `data-setting-head` marks the block the settings filter
-    // reads the card title and summary off.
+    // `data-setting-head` marks the block the settings filter reads the card
+    // title off.
     <div
       data-setting-head
       className="sticky top-0 z-10 flex h-10 items-center gap-2.5 rounded-t-xl border-b border-border bg-card px-4"
@@ -1159,9 +1117,6 @@ function SectionHeader({ title, hint }: { title: string; hint?: string }) {
       <h2 className="shrink-0 text-[13px] font-semibold tracking-[-0.004em]">
         {title}
       </h2>
-      {hint ? (
-        <p className="truncate text-[11.5px] text-muted-foreground">{hint}</p>
-      ) : null}
     </div>
   );
 }
@@ -1556,10 +1511,7 @@ function OcrSettingsPanel({
 
       {/* Custom prompts for the remote AI vision paths (empty = built-in
           default). Both are collapsible so the OCR page stays tidy. */}
-      <SubSection
-        label={t("settings.subPrompts")}
-        hint={t("settings.subPromptsHint")}
-      />
+      <SubSection label={t("settings.subPrompts")} />
       <Panel>
         <PromptTextarea
           title={t("settings.aiOcrPrompt")}

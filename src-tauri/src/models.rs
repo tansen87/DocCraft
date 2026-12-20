@@ -517,9 +517,8 @@ pub struct AppSettings {
   #[serde(default)]
   pub strip_md_syntax: bool,
   /// Filter text watermarks (diagonal / tiled / pale oversized text) out of
-  /// PDF output (docs/design/00023). Default off: output stays byte-identical
-  /// to the unfiltered extraction until the user opts in.
-  #[serde(default)]
+  /// PDF output (docs/design/00023). Default on.
+  #[serde(default = "default_true")]
   pub strip_watermark: bool,
   /// User-supplied watermark keywords (matched case-insensitively as a
   /// substring of the whitespace-stripped text); a hit is always dropped.
@@ -1014,7 +1013,7 @@ impl Default for AppSettings {
       layout_drop_header_footer: true,
       ocr_text_cleanup: true,
       strip_md_syntax: false,
-      strip_watermark: false,
+      strip_watermark: true,
       watermark_keywords: Vec::new(),
       write_numeric: false,
       auto_check_update: true,

@@ -210,7 +210,7 @@ export interface AppSettings {
   stripMdSyntax?: boolean;
   /**
    * Filter text watermarks (diagonal / tiled / pale oversized text) out of
-   * PDF output (docs/design/00023). Default false.
+   * PDF output (docs/design/00023). Default true.
    */
   stripWatermark?: boolean;
   /**
