@@ -239,11 +239,11 @@ and Simplified Chinese - switchable at runtime.
   Start Screenshot / Exit menu items; closing the window hides to tray
   instead of quitting when enabled.
 - **Bilingual UI (i18n)** - English and 中文 (Simplified Chinese), defaulting
-  to follow the system language, switched via a dropdown next to the theme
-  toggle; the choice persists in
+  to follow the system language, switched via a select in Settings → Interface
+  & window; the choice persists in
   `localStorage` and every string goes through a typed translation layer.
 - **Settings page** - opened from a **settings gear icon with tooltip** in
-  the header, to the right of the theme toggle. Flat, **text-only** sidebar
+  the header. Flat, **text-only** sidebar
   navigation (one entry per
   card, in card order) with a `Ctrl K` filter that matches the settings' own
   text - row labels, descriptions and the current option values inside the
@@ -369,11 +369,9 @@ doccraft/
 │  │  ├─ image-table/             # Draw-a-table extraction on imported images
 │  │  │  └─ image-table-overlay.tsx
 │  │  ├─ layout/
-│  │  │  ├─ app-header.tsx       # Top bar (DocCraft wordmark, 3 workspace tabs, language/theme/update toggles, settings gear with tooltip)
+│  │  │  ├─ app-header.tsx       # Top bar (DocCraft wordmark, 3 workspace tabs, update check, settings gear with tooltip)
 │  │  │  └─ window-controls.tsx  # Custom title bar (minimize / maximize / close)
 │  │  ├─ wordmark.tsx            # DocCraft wordmark, shared by the main bar and the snip popup
-│  │  ├─ language-toggle.tsx     # English / 中文 dropdown
-│  │  ├─ theme-toggle.tsx
 │  │  └─ ui/                     # shadcn/ui components (incl. glass-panel.tsx, status-badge.tsx)
 │  ├─ i18n/
 │  │  ├─ index.tsx               # LanguageProvider + useI18n() + t() interpolation
@@ -545,9 +543,10 @@ A small custom layer (no external dependency) keeps every UI string bilingual:
   (`doccraft-language`). New users and invalid values fall back to `system`,
   which resolves through `navigator.language` (zh → Chinese, anything else →
   English); an explicit `en` / `zh` stays fixed. Set via `setLang(pref)`.
-- `src/components/language-toggle.tsx` - a dropdown button next to the theme
-  toggle in the app header (system / English / Chinese). The check mark follows
-  `preference`. Views and shared components consume translations through
+- Settings → Interface & window offers theme (system / light / dark) and
+  language (system / English / 中文) selects backed by the same
+  `useTheme()` / `setLang()` state. Views and shared components consume
+  translations through
   `t()`; toasts, tooltips, dialogs, drag-drop overlays and status badges are
   all covered.
 

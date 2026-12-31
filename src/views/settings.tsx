@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useTheme } from "next-themes";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -80,7 +81,11 @@ import {
 } from "@/lib/ipc";
 import { setMaxConcurrent as applyRuntimeConcurrency } from "@/lib/concurrency";
 import { useI18n } from "@/i18n";
-import { translations, type TranslationKey } from "@/i18n/translations";
+import {
+  translations,
+  type LangPreference,
+  type TranslationKey,
+} from "@/i18n/translations";
 import { formatDuration } from "@/lib/format-duration";
 import { localDate } from "@/lib/usage";
 import type {
@@ -949,6 +954,7 @@ export function SettingsView() {
               </section>
               <section id="settings-appearance" className={SECTION_CARD}>
                 <SectionHeader title={t("settings.appearance")} />
+                <InterfaceSettingsPanel disabled={loading} />
                 <GlassSettingsPanel
                   blurEnabled={glassBlurEnabled}
                   onBlurEnabledChange={(v) => {
@@ -1729,6 +1735,58 @@ function SnipSettingsPanel({
         </SettingRow>
       </Panel>
     </>
+  );
+}
+
+/**
+ * Interface preferences moved out of the title bar: theme and display language
+ * as plain selects, following the same row/select pattern as the rest of
+ * Settings. Both persist on their own (next-themes / i18n localStorage) and
+ * apply immediately.
+ */
+function InterfaceSettingsPanel({ disabled }: { disabled?: boolean }) {
+  const { t, preference, setLang } = useI18n();
+  const { theme, setTheme } = useTheme();
+  const currentTheme =
+    theme === "light" || theme === "dark" ? theme : "system";
+
+  return (
+    <Panel>
+      <SettingRow
+        label={t("settings.theme")}
+        description={t("settings.themeDesc")}
+      >
+        <Select value={currentTheme} onValueChange={setTheme} disabled={disabled}>
+          <SelectTrigger className="w-48">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="system">{t("theme.system")}</SelectItem>
+            <SelectItem value="light">{t("theme.light")}</SelectItem>
+            <SelectItem value="dark">{t("theme.dark")}</SelectItem>
+          </SelectContent>
+        </Select>
+      </SettingRow>
+      <SettingRow
+        label={t("settings.language")}
+        description={t("settings.languageDesc")}
+      >
+        <Select
+          value={preference}
+          onValueChange={(v) => setLang(v as LangPreference)}
+          disabled={disabled}
+        >
+          <SelectTrigger className="w-48">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="system">{t("language.system")}</SelectItem>
+            <SelectItem value="en">English</SelectItem>
+            <SelectItem value="zh">中文</SelectItem>
+          </SelectContent>
+        </Select>
+      </SettingRow>
+    </Panel>
   );
 }
 

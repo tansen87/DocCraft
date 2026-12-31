@@ -8,8 +8,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ThemeToggle } from "@/components/theme-toggle";
-import { LanguageToggle } from "@/components/language-toggle";
 import { HeaderActions } from "@/components/header-actions";
 import { WindowControls } from "@/components/layout/window-controls";
 import { Wordmark } from "@/components/wordmark";
@@ -129,8 +127,6 @@ export function AppHeader({ activeTab, onTabChange }: AppHeaderProps) {
 
       <div className="flex items-center gap-1">
         <HeaderActions />
-        <LanguageToggle />
-        <ThemeToggle />
         {/* Settings lives with the window controls: icon + tooltip instead of
             a fourth tab, keeping the tab strip to the three workspaces. */}
         <Tooltip>
