@@ -522,6 +522,10 @@ pub struct AppSettings {
   /// Default off: Markdown is written verbatim.
   #[serde(default)]
   pub strip_md_syntax: bool,
+  /// Write a `<!-- Page N -->` marker before every page in converted
+  /// Markdown. Default on; when off, page content is joined without markers.
+  #[serde(default = "default_true")]
+  pub include_page_markers: bool,
   /// Filter text watermarks (diagonal / tiled / pale oversized text) out of
   /// PDF output (docs/design/00023). Default on.
   #[serde(default = "default_true")]
@@ -1019,6 +1023,7 @@ impl Default for AppSettings {
       layout_drop_header_footer: true,
       ocr_text_cleanup: true,
       strip_md_syntax: false,
+      include_page_markers: true,
       strip_watermark: true,
       watermark_keywords: Vec::new(),
       write_numeric: false,

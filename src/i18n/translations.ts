@@ -156,6 +156,9 @@ const en = {
   "settings.textSeparatorDesc":
     "Character used to join OCR blocks within a single line",
   "settings.textAndLineBreak": "Text & Line Breaks",
+  "settings.includePageMarkers": "Write page markers",
+  "settings.includePageMarkersDesc":
+    "Insert a page comment before each page in Markdown",
   "settings.stripWatermark": "Filter watermarks",
   "settings.stripWatermarkDesc":
     "When enabled, remove text watermarks from PDF output",
@@ -662,6 +665,8 @@ const zh: Record<TranslationKey, string> = {
   "settings.textSeparator": "文本连接符",
   "settings.textSeparatorDesc": "用于连接同一行内 OCR 文本块的字符",
   "settings.textAndLineBreak": "文本与换行",
+  "settings.includePageMarkers": "写入页码标记",
+  "settings.includePageMarkersDesc": "开启时, 在 Markdown 每页内容前插入页码注释",
   "settings.stripWatermark": "过滤水印",
   "settings.stripWatermarkDesc": "开启时, 从 PDF 解析结果中去除文字水印",
   "settings.watermarkKeywords": "水印关键词",

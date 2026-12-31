@@ -26,11 +26,12 @@ and Simplified Chinese - switchable at runtime.
   image-only pages are never silently dropped.
 - **Local markdown extraction** - headings, lists, code blocks, tables, links,
   and repeated-header/footer stripping - no OCR needed for native text PDFs.
-  Every converted page is delimited by a `<!-- Page N -->` marker, which lets
-  downstream tooling like the Excel export attribute tables to their source
-  page. The preview can surface these markers as visible **"Page N" dividers**,
-  and both the render and raw preview tabs paginate by marker, rendering pages
-  lazily so large documents are never parsed in full at once.
+  Every converted page is delimited by a `<!-- Page N -->` marker (controlled
+  by the `includePageMarkers` setting, default on), which lets downstream
+  tooling like the Excel export attribute tables to their source page. The
+  preview can surface these markers as visible **"Page N" dividers**, and both
+  the render and raw preview tabs paginate by marker, rendering pages lazily so
+  large documents are never parsed in full at once.
 - **Configurable OCR providers** - any **OpenAI-chat-completions-compatible**
   vision API (`base_url`, per-vendor multiple models) **or** the built-in
   **local PaddleOCR** engine (no network required). API keys are encrypted at
@@ -701,6 +702,9 @@ cargo check --manifest-path src-tauri/Cargo.toml
     the paragraph policy: strip zero-width / BOM characters, collapse
     whitespace runs incl. full-width U+3000, normalize CJK ↔ Latin/digit
     spacing)
+  - `includePageMarkers` (default `true` - insert a `<!-- Page N -->` marker
+    before every page in converted Markdown; applies to regular, hybrid OCR,
+    and draw-table merge output. When off, pages are joined without markers)
   - `stripWatermark` (default `true` - filter text watermarks out of PDF
     output; see [design/00023_pdf-watermark-removal.md](./design/00023_pdf-watermark-removal.md))
   - `watermarkKeywords` (default `[]` - watermark keywords matched

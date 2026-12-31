@@ -68,6 +68,9 @@ impl ConvertRun<'_> {
 /// the (possibly excluded) page markdowns are rebuilt - see
 /// [`paragraph::apply`]. The policy runs on the cached line-per-visual-line
 /// form, so switching it never re-decodes the document.
+///
+/// `include_page_markers` controls whether each page is prefixed with its
+/// `<!-- Page N -->` comment.
 pub fn convert_pdf(
   path: &str,
   use_cache: bool,
@@ -78,6 +81,7 @@ pub fn convert_pdf(
   strip_watermark: bool,
   watermark_keywords: &[String],
   single_pass: bool,
+  include_page_markers: bool,
   run: &ConvertRun,
 ) -> Result<Option<ConvertResult>, PdfError> {
   let start = Instant::now();
@@ -213,8 +217,10 @@ pub fn convert_pdf(
       markdown.push_str("\n\n");
     }
     first = false;
-    markdown.push_str(&crate::core::page_marker::page_marker(page_no));
-    markdown.push_str("\n\n");
+    if include_page_markers {
+      markdown.push_str(&crate::core::page_marker::page_marker(page_no));
+      markdown.push_str("\n\n");
+    }
     markdown.push_str(page_md.trim());
   }
   let mut timings = ext.timings;
@@ -273,6 +279,7 @@ mod bench {
       ParagraphMode::Guided,
       strip,
       &[],
+      true,
       true,
       &run,
     )

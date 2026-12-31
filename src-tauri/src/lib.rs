@@ -193,6 +193,7 @@ async fn convert_pdf(
   let strip_watermark = settings.strip_watermark;
   let watermark_keywords = settings.watermark_keywords;
   let single_pass = settings.single_pass_extraction;
+  let include_page_markers = settings.include_page_markers;
   let job = job_id.unwrap_or_default();
   let control = ConvertCancel(state.0.clone());
   // A token from an earlier run of the same job id (batch "stop" re-queues an
@@ -242,6 +243,7 @@ async fn convert_pdf(
       strip_watermark,
       &watermark_keywords,
       single_pass,
+      include_page_markers,
       &run,
     );
     cancel_control.finish(&job);
@@ -771,6 +773,7 @@ async fn extract_draw_table_to_markdown(
       &text_separator,
       paragraph_mode,
       &watermark_opts,
+      settings.include_page_markers,
     )
   })
   .await

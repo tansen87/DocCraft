@@ -223,6 +223,7 @@ export function SettingsView() {
   const [writeNumeric, setWriteNumeric] = useState(false);
   const [textSeparator, setTextSeparator] = useState(" ");
   const [paragraphMode, setParagraphMode] = useState<ParagraphMode>("guided");
+  const [includePageMarkers, setIncludePageMarkers] = useState(true);
   const [stripWatermark, setStripWatermark] = useState(true);
   const [watermarkKeywords, setWatermarkKeywords] = useState("");
   const [aiOcrPrompt, setAiOcrPrompt] = useState("");
@@ -293,6 +294,7 @@ export function SettingsView() {
         setStripMdSyntax(settings.stripMdSyntax ?? false);
         setWriteNumeric(settings.writeNumeric ?? false);
         setTextSeparator(settings.textSeparator);
+        setIncludePageMarkers(settings.includePageMarkers ?? true);
         setStripWatermark(settings.stripWatermark ?? true);
         setWatermarkKeywords((settings.watermarkKeywords ?? []).join("\n"));
         setParagraphMode(
@@ -369,6 +371,7 @@ export function SettingsView() {
       writeNumeric,
       textSeparator,
       paragraphMode,
+      includePageMarkers,
       stripWatermark,
       watermarkKeywords: parseWatermarkKeywords(watermarkKeywords),
       aiOcrPrompt,
@@ -854,6 +857,14 @@ export function SettingsView() {
               </section>
               <section id="settings-textSep" className={SECTION_CARD}>
                 <SectionHeader title={t("settings.textAndLineBreak")} />
+                <PageMarkerSettingsPanel
+                  enabled={includePageMarkers}
+                  onChange={(v) => {
+                    setIncludePageMarkers(v);
+                    markChanged();
+                  }}
+                  disabled={loading}
+                />
                 <ParagraphModeSettingsPanel
                   value={paragraphMode}
                   onChange={(v) => {
@@ -1877,6 +1888,33 @@ function GlassSettingsPanel({
   );
 }
 
+function PageMarkerSettingsPanel({
+  enabled,
+  onChange,
+  disabled,
+}: {
+  enabled: boolean;
+  onChange: (v: boolean) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useI18n();
+
+  return (
+    <Panel>
+      <SettingRow
+        label={t("settings.includePageMarkers")}
+        description={t("settings.includePageMarkersDesc")}
+      >
+        <Switch
+          checked={enabled}
+          onCheckedChange={onChange}
+          disabled={disabled}
+        />
+      </SettingRow>
+    </Panel>
+  );
+}
+
 function ParagraphModeSettingsPanel({
   value,
   onChange,
@@ -1911,7 +1949,7 @@ function ParagraphModeSettingsPanel({
   ];
 
   return (
-    <Panel>
+    <Panel className="border-t border-border/60">
       <SettingRow
         label={t("settings.paragraphMode")}
         description={t(

@@ -213,6 +213,11 @@ export interface AppSettings {
    *  from cells when writing Excel (default false). */
   stripMdSyntax?: boolean;
   /**
+   * Write a `<!-- Page N -->` marker before each page in converted Markdown
+   * (default true). When false, pages are joined without page markers.
+   */
+  includePageMarkers?: boolean;
+  /**
    * Filter text watermarks (diagonal / tiled / pale oversized text) out of
    * PDF output (docs/design/00023). Default true.
    */

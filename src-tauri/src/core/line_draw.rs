@@ -1427,6 +1427,7 @@ pub fn extract_tables_and_merge(
   text_separator: &str,
   paragraph_mode: ParagraphMode,
   watermark_opts: &WatermarkOptions,
+  include_page_markers: bool,
 ) -> Result<String, String> {
   let result = extract_tables_from_draw_lines(
     path,
@@ -1460,7 +1461,7 @@ pub fn extract_tables_and_merge(
       table_md.push_str("\n\n---\n\n");
     }
 
-    if current_page != Some(region.page) {
+    if include_page_markers && current_page != Some(region.page) {
       current_page = Some(region.page);
       table_md.push_str(&page_marker(region.page));
       table_md.push_str("\n\n");

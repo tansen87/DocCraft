@@ -762,6 +762,8 @@ pub struct HybridSession {
   /// in the document. Empty pages are matched by original page number so the
   /// `<!-- Page N -->` markers stay stable.
   pub target_pages: Vec<u32>,
+  /// Whether `finish_session` prefixes every page with `<!-- Page N -->`.
+  pub include_page_markers: bool,
   /// Detection metadata, computed once at start.
   pub info: DetectResult,
   /// `(base_url, model_id, api_key)` when at least one page uses remote OCR.
@@ -1008,6 +1010,7 @@ pub fn start_session(
     pages: ext.data,
     page_overrides,
     target_pages,
+    include_page_markers: app_settings.include_page_markers,
     info: info.clone(),
     resolved,
     client,
@@ -1278,7 +1281,11 @@ pub fn finish_session(store: &HybridStore, session_id: &str) -> Result<ConvertRe
           },
         }
       };
-      format!("{}\n\n{md}", page_marker(page_1))
+      if session.include_page_markers {
+        format!("{}\n\n{md}", page_marker(page_1))
+      } else {
+        md
+      }
     })
     .collect();
 
