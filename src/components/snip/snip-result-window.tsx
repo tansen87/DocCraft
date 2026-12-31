@@ -16,7 +16,7 @@ import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { Wordmark } from "@/components/wordmark";
 import { formatDuration } from "@/lib/format-duration";
-import { getAppSettings } from "@/lib/ipc";
+import { getAppSettings, disableWindowAnimations } from "@/lib/ipc";
 
 const WINDOW_LABEL = "snip-result";
 
@@ -212,11 +212,7 @@ export function SnipResultWindow() {
 
   // The window is created invisible; reveal once mounted (content painted).
   useEffect(() => {
-    const win = getCurrentWebviewWindow();
-    void win
-      .show()
-      .then(() => win.setFocus())
-      .catch(() => {});
+    reveal();
   }, []);
 
   // Load the glassmorphism opacity/blur settings.
@@ -280,10 +276,15 @@ export function SnipResultWindow() {
   /** Reveal + focus this window (used on mount and on new content). */
   function reveal() {
     const win = getCurrentWebviewWindow();
-    void win
-      .show()
-      .then(() => win.setFocus())
-      .catch(() => {});
+    // Same per-window DWM transition suppression as the snip overlay.
+    void disableWindowAnimations()
+      .catch(() => {})
+      .then(() =>
+        win
+          .show()
+          .then(() => win.setFocus())
+          .catch(() => {}),
+      );
   }
 
   /** Reload glass opacity and blur from backend settings. */

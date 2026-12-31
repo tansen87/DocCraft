@@ -3,6 +3,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 import { useI18n } from "@/i18n";
+import { disableWindowAnimations } from "@/lib/ipc";
 
 const MAGNIFIER_SIZE = 160;
 const MAGNIFIER_ZOOM = 2;
@@ -78,9 +79,16 @@ export function SnipOverlay() {
   /** Reveal the window once the snapshot is actually painted. */
   const reveal = useCallback(() => {
     const win = getCurrentWebviewWindow();
-    void win.show();
-    void win.setFocus();
-    void win.setAlwaysOnTop(true);
+    // Suppress the Windows show/hide transition (fade/slide) before revealing;
+    // the overlay is reused and hidden on cancel, where the transition is most
+    // noticeable.
+    void disableWindowAnimations()
+      .catch(() => {})
+      .then(() => {
+        void win.show();
+        void win.setFocus();
+        void win.setAlwaysOnTop(true);
+      });
   }, []);
 
   const close = useCallback(() => {

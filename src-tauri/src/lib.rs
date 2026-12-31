@@ -611,6 +611,42 @@ async fn screenshot_cancel(app: tauri::AppHandle) -> Result<(), String> {
   Ok(())
 }
 
+/// Turn off Windows DWM show/hide transitions for the calling window.
+///
+/// The snip overlay and result popup are frameless transparent windows that
+/// are shown / hidden repeatedly; with the system "animate windows" setting on,
+/// ShowWindow fades or slides them, most visibly when a snip is cancelled and
+/// the full-screen overlay fades away. `DWMWA_TRANSITIONS_FORCEDISABLED`
+/// disables those per-window transitions without touching global system
+/// settings. No-op on non-Windows platforms.
+#[tauri::command]
+fn disable_window_animations(window: tauri::WebviewWindow) -> Result<(), String> {
+  #[cfg(target_os = "windows")]
+  {
+    use windows_sys::Win32::Graphics::Dwm::{
+      DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute,
+    };
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    let disabled: i32 = 1;
+    let hr = unsafe {
+      DwmSetWindowAttribute(
+        hwnd.0 as *mut std::ffi::c_void,
+        DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+        &disabled as *const i32 as *const std::ffi::c_void,
+        std::mem::size_of::<i32>() as u32,
+      )
+    };
+    if hr < 0 {
+      return Err(format!("DwmSetWindowAttribute failed: {hr:#x}"));
+    }
+  }
+  #[cfg(not(target_os = "windows"))]
+  {
+    let _ = window;
+  }
+  Ok(())
+}
+
 /// Extract a GFM table from an image using OCR + user-drawn vertical lines.
 #[tauri::command]
 async fn ocr_image_table(
@@ -922,6 +958,7 @@ pub fn run() {
       export_markdown_tables,
       ocr_image_to_md,
       screenshot_begin,
+      disable_window_animations,
       screenshot_ocr,
       screenshot_cancel,
       ocr_image_table,

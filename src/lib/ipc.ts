@@ -115,6 +115,10 @@ export const screenshotOcrRegion = (region: ShotRegion) =>
 /** Cancel an in-progress snip session (restores cached state + main window). */
 export const cancelScreenshot = () => invoke<void>("screenshot_cancel");
 
+/** Disable the OS show/hide window transition for the calling window. */
+export const disableWindowAnimations = () =>
+  invoke<void>("disable_window_animations");
+
 export const getOcrConfig = () => invoke<OcrVendor[]>("get_ocr_config");
 
 export const saveOcrConfig = (vendors: OcrVendorInput[]) =>
