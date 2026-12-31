@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <clipPath id="squircle">
+      <rect x="0" y="0" width="1024" height="1024" rx="190" ry="190"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#squircle)">
+    <!-- white tile with a hairline edge so it stays defined on light surfaces -->
+    <rect width="1024" height="1024" fill="#FFFFFF"/>
+    <rect x="4" y="4" width="1016" height="1016" rx="186" fill="none" stroke="#000000" stroke-opacity="0.08" stroke-width="8"/>
+
+    <g fill="#111111" fill-rule="evenodd">
+      <!-- D: bold stem + elliptical bowl, counter with a "minus" bar -->
+      <path d="M 172 268 H 322 A 238 244 0 0 1 322 756 H 172 A 34 34 0 0 1 138 722 V 302 A 34 34 0 0 1 172 268 Z
+               M 228 350 H 322 A 156 162 0 0 1 322 674 H 228 A 8 8 0 0 1 220 666 V 358 A 8 8 0 0 1 228 350 Z"/>
+      <rect x="264" y="488" width="170" height="48" rx="24"/>
+
+      <!-- C: elliptical ring, terminals cut vertically at x = 884 -->
+      <path d="M 884 302.6
+               L 884 413.4
+               A 150 162 0 1 0 884 610.6
+               L 884 721.4
+               A 232 244 0 1 1 884 302.6 Z"/>
+    </g>
+  </g>
+</svg>
