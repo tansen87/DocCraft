@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bell,
@@ -77,6 +77,43 @@ const LEVEL_META: Record<
     dotClass: "bg-destructive",
   },
 };
+
+/**
+ * Format an elapsed duration for the parsing indicator: seconds only below a
+ * minute, `m s` once 60 s are reached, and `h m s` from one hour on.
+ */
+function formatElapsed(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  if (h > 0) return `${h} h ${m} m ${s} s`;
+  if (m > 0) return `${m} m ${s} s`;
+  return `${s} s`;
+}
+
+/**
+ * Whole-second wall-clock time since `active` flipped on, or `null` while it
+ * is off. Ticks twice a second so the displayed second changes promptly and
+ * resets every time the tracked task starts again.
+ */
+function useElapsedSeconds(active: boolean): number | null {
+  const startedAtRef = useRef<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) {
+      startedAtRef.current = null;
+      return;
+    }
+    const started = Date.now();
+    startedAtRef.current = started;
+    setNow(started);
+    const timer = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  if (!active || startedAtRef.current === null) return null;
+  return Math.max(0, Math.floor((now - startedAtRef.current) / 1000));
+}
 
 /** Human-readable label for the in-flight activity phase. */
 function progressLabel(
@@ -303,6 +340,15 @@ export function StatusBar({
   const meta = result ? pdfTypeMeta[result.pdfType] : null;
   const needsOcr = result?.pagesNeedingOcr.length ?? 0;
 
+  // Elapsed wall-clock time of the running parse / open task. The parse timer
+  // starts when the status bar enters the `parse` phase and keeps ticking
+  // across its stage changes (decode → rebuild → assemble) without resetting;
+  // the open timer covers `detectPdf` while a chosen PDF is being opened.
+  const parsing = progress?.phase === "parse";
+  const opening = loading && !progress;
+  const parseElapsedSeconds = useElapsedSeconds(parsing);
+  const openElapsedSeconds = useElapsedSeconds(opening);
+
   const items = useMemo(() => notices ?? [], [notices]);
 
   // Read / dismissed tracking keyed by notice id (ids are stable across
@@ -437,14 +483,32 @@ export function StatusBar({
 
       <div className="ml-auto flex items-center gap-3">
         {/* In-flight activity indicator */}
-        {progress ? (
+        {progress || opening ? (
           <div
             role="status"
             aria-live="polite"
             className="flex items-center gap-1.5 text-xs text-muted-foreground"
           >
             <Loader2 className="size-3.5 animate-spin text-primary" />
-            <span>{progressLabel(progress, t)}</span>
+            {progress ? (
+              <>
+                <span>{progressLabel(progress, t)}</span>
+                {parseElapsedSeconds !== null ? (
+                  <span className="tabular-nums">
+                    · {formatElapsed(parseElapsedSeconds)}
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <span>{t("status.openingPdf")}</span>
+                {openElapsedSeconds !== null ? (
+                  <span className="tabular-nums">
+                    · {formatElapsed(openElapsedSeconds)}
+                  </span>
+                ) : null}
+              </>
+            )}
           </div>
         ) : null}
 
