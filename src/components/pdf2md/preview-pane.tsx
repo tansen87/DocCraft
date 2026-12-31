@@ -80,20 +80,32 @@ function splitMarkdownPages(markdown: string): MarkdownPage[] {
           // Prefer a blank line before `end`, scanning a little forward/back,
           // so a table or code fence spanning the boundary stays intact.
           let back = end;
-          while (back > start && back > end - CHUNK_SCAN && lines[back - 1].trim() !== "") {
+          while (
+            back > start &&
+            back > end - CHUNK_SCAN &&
+            lines[back - 1].trim() !== ""
+          ) {
             back -= 1;
           }
           if (back > start && back >= end - CHUNK_SCAN) {
             end = back;
           } else {
             let forward = end;
-            while (forward < lines.length && forward < end + CHUNK_SCAN && lines[forward].trim() !== "") {
+            while (
+              forward < lines.length &&
+              forward < end + CHUNK_SCAN &&
+              lines[forward].trim() !== ""
+            ) {
               forward += 1;
             }
-            if (forward < lines.length && forward < end + CHUNK_SCAN) end = forward;
+            if (forward < lines.length && forward < end + CHUNK_SCAN)
+              end = forward;
           }
         }
-        chunks.push({ marker: "", content: lines.slice(start, end).join("\n") });
+        chunks.push({
+          marker: "",
+          content: lines.slice(start, end).join("\n"),
+        });
         start = end;
       }
       return chunks;
@@ -386,9 +398,8 @@ export function PreviewPane({
             {t("preview.markdown")}
           </p>
           <p className="truncate text-xs text-muted-foreground">
-            {t("preview.timeChars", {
+            {t("preview.time", {
               time: formatDuration(processingTimeMs),
-              chars: markdown.length,
             })}
           </p>
         </div>
@@ -438,7 +449,9 @@ export function PreviewPane({
               {exporting ? <Loader2 className="animate-spin" /> : <Download />}
             </Button>
           </TooltipTrigger>
-          <TooltipContent>{exportHint ?? t("tooltip.exportMarkdown")}</TooltipContent>
+          <TooltipContent>
+            {exportHint ?? t("tooltip.exportMarkdown")}
+          </TooltipContent>
         </Tooltip>
       </div>
 
