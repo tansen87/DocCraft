@@ -490,3 +490,15 @@ pub watermark_keywords: Vec<String>, // 默认空
 - 对超出缓存预算的超大文档，可将 `items` 持久化到磁盘临时缓存（按路径 + mtime + 大小失效），页 markdown / `line_meta` 常驻内存，兼顾内存与重复转换速度。
 - 仍可向 `pdf-inspector` 上游反馈 `extract_pages_markdown_mem(Some(pages))` 的 O(选中页数 × items) 行为（按页预分桶 `items/rects/lines`、去掉两处 `all_items.clone()`）。
 - IPC 层按页/原始字节返回超大 markdown，避免 JSON 序列化副本。
+
+### 11.5 表格页水印标题残留修复（`strip_markdown`）
+
+表格页走 pdf-inspector 的整页 Markdown 回退时，超大字号的水印会被它提升为
+Markdown 标题（`#`/`##`/`####`），相邻水印还会被合并到同一行（例如
+`#### 试用版 SAMPLE CONFIDENTIALCONFIDENTIALCONFIDENTIAL`）；旧版
+`strip_markdown` 只按整行/单元格精确比较归一化文本，所以这些行全部残留。
+现在普通行会先剥离 ATX 标题前缀与整行强调/行内代码装饰，再对归一化文本做
+“是否完全由已检测水印串拼接而成”的分词 DP 判断；表格单元格也复用同一判断。
+只要还有任意正文残留就保持整行不变，避免误删正文。已用 `wm_500p.pdf`
+验证：第 7 页及其余表格页的斜向/平铺/印章水印标题全部清除，表内第 9 行
+水印单元格仍保持清空；未加入关键词的“版权所有 翻印必究”按设计保留。

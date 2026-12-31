@@ -137,9 +137,7 @@ fn is_invisible(it: &TextItem) -> bool {
 }
 
 fn is_candidate(it: &TextItem) -> bool {
-  matches!(it.item_type, ItemType::Text)
-    && !it.text.trim().is_empty()
-    && !is_invisible(it)
+  matches!(it.item_type, ItemType::Text) && !it.text.trim().is_empty() && !is_invisible(it)
 }
 
 /// Per-page accumulator used by the first statistics pass. Only a compact
@@ -431,13 +429,73 @@ pub fn filter_items(items: &[TextItem], scan: &WatermarkScan) -> Vec<TextItem> {
     .collect()
 }
 
+/// Strip an ATX heading marker (`#` .. `######`) from a Markdown line.
+fn strip_heading_prefix(line: &str) -> &str {
+  let hashes = line.bytes().take_while(|&b| b == b'#').count();
+  if (1..=6).contains(&hashes) {
+    let rest = &line[hashes..];
+    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+      return rest.trim_start();
+    }
+  }
+  line
+}
+
+/// Remove simple Markdown decoration wrapping a whole line (heading marker,
+/// matching emphasis / code fences), so a watermark that pdf-inspector's
+/// markdown pass promoted to a heading or bold line still matches.
+fn strip_line_decoration(line: &str) -> &str {
+  let mut body = strip_heading_prefix(line.trim()).trim();
+  loop {
+    let mut changed = false;
+    for marker in ["**", "__", "`", "*", "_"] {
+      if body.len() >= marker.len() * 2 && body.starts_with(marker) && body.ends_with(marker) {
+        body = body[marker.len()..body.len() - marker.len()].trim();
+        changed = true;
+        break;
+      }
+    }
+    if !changed {
+      return body;
+    }
+  }
+}
+
+/// True when `norm` consists solely of one or more detected watermark texts
+/// concatenated together (pdf-inspector can merge adjacent watermark items on
+/// one line, e.g. `试用版 SAMPLE CONFIDENTIALCONFIDENTIAL`). Uses word-break DP
+/// over short watermark strings so only exact full segmentation matches; any
+/// leftover body text keeps the line.
+fn is_watermark_only(norm: &str, set: &HashSet<&str>) -> bool {
+  if norm.is_empty() {
+    return false;
+  }
+  if set.contains(norm) {
+    return true;
+  }
+  let mut reachable = vec![false; norm.len() + 1];
+  reachable[0] = true;
+  for i in 0..norm.len() {
+    if !reachable[i] || !norm.is_char_boundary(i) {
+      continue;
+    }
+    let rest = &norm[i..];
+    for &text in set {
+      if !text.is_empty() && rest.starts_with(text) {
+        reachable[i + text.len()] = true;
+      }
+    }
+  }
+  reachable[norm.len()]
+}
+
 /// Strip detected watermark strings from a markdown document.
 ///
-/// * ordinary lines whose normalised content equals a watermark string are
-///   dropped;
-/// * GFM table rows: cells whose normalised content equals a watermark string
-///   are cleared; a row that becomes all-empty is dropped; separator rows and
-///   rows without a hit stay byte-identical;
+/// * ordinary lines (including headings / emphasis around the whole line)
+///   whose normalised content consists only of watermark text are dropped;
+/// * GFM table rows: cells whose normalised content consists only of watermark
+///   text are cleared; a row that becomes all-empty is dropped; separator rows
+///   and rows without a hit stay byte-identical;
 /// * code fences are never touched.
 pub fn strip_markdown(markdown: &str, texts: &[String]) -> String {
   if texts.is_empty() || markdown.is_empty() {
@@ -477,8 +535,8 @@ pub fn strip_markdown(markdown: &str, texts: &[String]) -> String {
       }
       continue;
     }
-    let norm = normalize(raw_line);
-    if !norm.is_empty() && set.contains(norm.as_str()) {
+    let norm = normalize(strip_line_decoration(raw_line));
+    if is_watermark_only(&norm, &set) {
       continue;
     }
     out.push(raw_line.to_string());
@@ -530,7 +588,7 @@ fn strip_table_row(trimmed: &str, set: &HashSet<&str>) -> RowResult {
   let mut matched = false;
   for cell in &mut cells {
     let norm = normalize(cell);
-    if !norm.is_empty() && set.contains(norm.as_str()) {
+    if is_watermark_only(&norm, set) {
       *cell = String::new();
       matched = true;
     }
@@ -585,12 +643,7 @@ mod tests {
     }
   }
 
-  fn with(
-    mut it: TextItem,
-    font_size: f32,
-    rotation: f32,
-    fill: Option<[u8; 3]>,
-  ) -> TextItem {
+  fn with(mut it: TextItem, font_size: f32, rotation: f32, fill: Option<[u8; 3]>) -> TextItem {
     it.font_size = font_size;
     it.height = font_size;
     it.rotation = rotation;
@@ -622,7 +675,12 @@ mod tests {
 
   #[test]
   fn disabled_or_empty_yields_empty_scan() {
-    let items = vec![with(item("CONFIDENTIAL", 1, 100.0, 400.0), 48.0, 45.0, gray(210))];
+    let items = vec![with(
+      item("CONFIDENTIAL", 1, 100.0, 400.0),
+      48.0,
+      45.0,
+      gray(210),
+    )];
     let off = WatermarkOptions {
       enabled: false,
       keywords: vec!["confidential".to_string()],
@@ -650,7 +708,12 @@ mod tests {
   fn diagonal_body_colour_small_text_is_kept() {
     // e.g. a 45° chart tick label: oblique but normal colour and normal size.
     let items = vec![
-      item("ordinary prose that sets the body font size", 1, 72.0, 700.0),
+      item(
+        "ordinary prose that sets the body font size",
+        1,
+        72.0,
+        700.0,
+      ),
       with(item("axis label", 1, 100.0, 300.0), 12.0, 45.0, gray(30)),
     ];
     let scan = scan(&items, &opts());
@@ -687,7 +750,12 @@ mod tests {
         700.0,
       ));
       items.push(with(
-        item("CONFIDENTIALCONFIDENTIAL", page, 14.0, 100.0 + page as f32 * 80.0),
+        item(
+          "CONFIDENTIALCONFIDENTIAL",
+          page,
+          14.0,
+          100.0 + page as f32 * 80.0,
+        ),
         27.0,
         0.0,
         gray(209),
@@ -761,7 +829,12 @@ mod tests {
   #[test]
   fn watermark_font_name_hits_rule_r4() {
     let items = vec![
-      item("ordinary prose that sets the body font size", 1, 72.0, 700.0),
+      item(
+        "ordinary prose that sets the body font size",
+        1,
+        72.0,
+        700.0,
+      ),
       {
         let mut it = with(item("ACME CORP", 1, 100.0, 300.0), 12.0, 0.0, gray(200));
         it.font = "ABCDEF+WatermarkSans".to_string();
@@ -775,7 +848,12 @@ mod tests {
   #[test]
   fn keywords_match_case_insensitively_and_ignore_whitespace() {
     let items = vec![
-      item("ordinary prose that sets the body font size", 1, 72.0, 700.0),
+      item(
+        "ordinary prose that sets the body font size",
+        1,
+        72.0,
+        700.0,
+      ),
       item("Internal  Draft  Copy", 1, 100.0, 300.0),
     ];
     let o = WatermarkOptions {
@@ -791,7 +869,15 @@ mod tests {
   fn invisible_text_is_never_treated_as_watermark() {
     let mut ocr_layer = with(item("CONFIDENTIAL", 1, 100.0, 300.0), 40.0, 45.0, gray(220));
     ocr_layer.render_mode = Some(3);
-    let items = vec![item("ordinary prose that sets the body font size", 1, 72.0, 700.0), ocr_layer];
+    let items = vec![
+      item(
+        "ordinary prose that sets the body font size",
+        1,
+        72.0,
+        700.0,
+      ),
+      ocr_layer,
+    ];
     let o = WatermarkOptions {
       enabled: true,
       keywords: vec!["confidential".to_string()],
@@ -820,11 +906,21 @@ mod tests {
     // O(occurrences × pages log pages). All 2400 tiled items must still drop.
     let mut items = Vec::new();
     for page in 1..=200u32 {
-      items.push(item(&format!("unique body line for page {page}"), page, 72.0, 700.0));
+      items.push(item(
+        &format!("unique body line for page {page}"),
+        page,
+        72.0,
+        700.0,
+      ));
       for row in 0..4 {
         for col in 0..3 {
           items.push(with(
-            item("CONFIDENTIAL", page, 100.0 + col as f32 * 120.0, 120.0 + row as f32 * 150.0),
+            item(
+              "CONFIDENTIAL",
+              page,
+              100.0 + col as f32 * 120.0,
+              120.0 + row as f32 * 150.0,
+            ),
             27.0,
             0.0,
             gray(209),
@@ -881,5 +977,31 @@ line two
     let md = "| Name  |  Status |\n| --- | --- |\n| Alice | ok |";
     let out = strip_markdown(md, &[normalize("DRAFT")]);
     assert_eq!(out, md);
+  }
+
+  #[test]
+  fn strip_markdown_drops_heading_and_concatenated_watermark_lines() {
+    // Regression: pdf-inspector promotes oversized watermarks on table pages
+    // to headings, and can merge adjacent watermark items into one line.
+    let md = "\
+      # 内部资料 严禁外传
+      ## 仅供内部使用 严禁复制
+      ### 机密文件 DRAFT
+      #### CONFIDENTIALCONFIDENTIALCONFIDENTIAL
+      #### 试用版 SAMPLE CONFIDENTIALCONFIDENTIALCONFIDENTIAL
+      #### 试用版 SAMPLE 附注正文
+      正文包含内部资料 严禁外传但还有别的内容";
+    let texts = vec![
+      normalize("CONFIDENTIALCONFIDENTIALCONFIDENTIAL"),
+      normalize("内部资料 严禁外传"),
+      normalize("仅供内部使用 严禁复制"),
+      normalize("试用版 SAMPLE"),
+      normalize("机密文件 DRAFT"),
+    ];
+    let out = strip_markdown(md, &texts);
+    assert_eq!(
+      out,
+      "#### 试用版 SAMPLE 附注正文\n正文包含内部资料 严禁外传但还有别的内容"
+    );
   }
 }
