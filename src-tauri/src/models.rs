@@ -108,6 +108,12 @@ pub struct StageTimings {
   pub items_ms: u64,
   /// Per-page line rebuild from items.
   pub rebuild_ms: u64,
+  /// Document-wide watermark scan (enabled with `stripWatermark`).
+  #[serde(default)]
+  pub watermark_ms: u64,
+  /// Rebuilding the pages touched by watermark / exclusion filters.
+  #[serde(default)]
+  pub filter_ms: u64,
   /// Paragraph policy + document assembly.
   pub paragraph_ms: u64,
   #[serde(default)]

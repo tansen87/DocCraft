@@ -52,6 +52,9 @@ base64 = "0.23.1"
 # Streaming SHA-256 verification of downloaded / imported model files
 # (docs/design/00022; already in the dependency tree).
 sha2 = "0.11"
+# Memory-mapped read of large PDFs: avoids a heap copy of the whole file
+# during extraction (docs/design/00023 §性能).
+memmap2 = "0.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 xcap = "0.10.1"
 png = "0.18"

@@ -9,7 +9,6 @@
 use pdf_inspector::TextItem;
 use pdf_inspector::extractor::ItemType;
 
-use crate::core::page_marker::page_marker;
 use crate::core::region_exclude;
 use crate::core::watermark::{self, WatermarkScan};
 use crate::models::ExcludeRegions;
@@ -136,101 +135,66 @@ pub fn rebuild_pages(
   parts
 }
 
-/// Same as [`rebuild_pages`] but with user-drawn exclusion regions applied:
-/// text items that intersect an excluded rectangle are dropped before the
-/// visual lines are regrouped.
-///
-/// Only pages that carry at least one rect are re-rendered, so a document
-/// without exclusions produces byte-identical output to [`rebuild_pages`].
-///
-/// Pages flagged `needs_ocr` keep their markdown: their content comes from the
-/// OCR pipeline, where the frontend masks the excluded rects on the rendered
-/// image instead.
-///
-/// A table page touched by an exclusion is rebuilt from the surviving items as
-/// a GFM table ([`lines_to_table_markdown`]) rather than plain text, so the
-/// page is still recognised as a table after the excluded content is removed.
-///
-/// `line_meta` (parallel to `page_markdowns`, from the original extraction) is
-/// carried through for untouched pages so their geometry survives an
-/// exclusion that does not touch them; rebuilt pages get fresh meta.
-/// Exclusion-only variant of [`rebuild_pages_filtered`], kept for tests and for
-/// callers that have no watermark scan.
-#[allow(dead_code)]
-pub fn rebuild_pages_excluding(
-  page_markdowns: &[String],
-  line_meta: &[Vec<LineMeta>],
-  items: &[TextItem],
-  pages_with_tables: &[u32],
-  needs_ocr_flags: &[bool],
-  spec: &ExcludeRegions,
-  separator: &str,
-) -> Vec<PageText> {
-  let mut sorted = items.to_vec();
-  sorted.sort_by_key(|it| it.page);
-  let ranges = page_ranges(&sorted, page_markdowns.len() as u32);
-  rebuild_pages_filtered(
-    page_markdowns,
-    line_meta,
-    &sorted,
-    &ranges,
-    pages_with_tables,
-    needs_ocr_flags,
-    Some(spec),
-    &WatermarkScan::default(),
-    separator,
-    None,
-  )
+/// Borrowed counterpart of [`PageText`] returned by [`rebuild_pages_filtered`]:
+/// pages untouched by any filter borrow the cached markdown / geometry
+/// directly so a watermark-filtered conversion never deep-copies the whole
+/// document (docs/design/00023 §性能).
+#[derive(Debug, Clone)]
+pub struct PageTextRef<'a> {
+  pub markdown: std::borrow::Cow<'a, str>,
+  pub line_meta: Option<std::borrow::Cow<'a, [LineMeta]>>,
+}
+
+/// One surviving text item: borrowed from the cached extraction, or produced
+/// locally by splitting an item around an exclusion rect.
+enum KeptItem<'a> {
+  Borrowed(&'a TextItem),
+  Owned(TextItem),
+}
+
+impl KeptItem<'_> {
+  fn as_item(&self) -> &TextItem {
+    match self {
+      KeptItem::Borrowed(it) => it,
+      KeptItem::Owned(it) => it,
+    }
+  }
 }
 
 /// Unified filtered rebuild: optional exclusion regions (00010) plus detected
 /// watermark items (00023).
 ///
-/// * Exclusion rects drop the items they intersect (via
-///   [`region_exclude::filter_items`]).
 /// * `scan.drop_indices` drops whole items judged to be watermarks.
+/// * Exclusion rects drop (or character-split, see
+///   [`region_exclude::hits_item`]) the items they intersect.
 ///
-/// Pages untouched by either filter keep their cached markdown and geometry
-/// verbatim. An affected non-table page is rebuilt from the surviving items.
-/// An affected table page is rebuilt as a GFM table when an exclusion touched
-/// it (so the page stays a table), and text-stripped with
-/// [`watermark::strip_markdown`] when only watermarks hit it (preserving the
-/// table structure pdf-inspector produced). `needs_ocr` pages always keep
-/// their markdown - their content comes from the page image.
-/// `ranges` is the [`page_ranges`] index of `items`; the filtered copy gets its
-/// own index, so no page ever scans the whole document (00026 P0-1).
+/// Nothing is cloned up front: watermark-dropped indices are skipped straight
+/// from the page slice (`ranges`, a [`page_ranges`] index over `items`) and
+/// exclusion rects are evaluated per item on the affected pages only. Pages
+/// untouched by either filter borrow their cached markdown and geometry
+/// verbatim through [`PageTextRef`], so a filtered conversion allocates only
+/// the pages that actually change.
+///
+/// Pages flagged `needs_ocr` always keep their markdown - their content comes
+/// from the page image.
 /// `tick` is an optional `(done_pages, total_pages)` progress callback.
-pub fn rebuild_pages_filtered(
-  page_markdowns: &[String],
-  line_meta: &[Vec<LineMeta>],
-  items: &[TextItem],
+pub fn rebuild_pages_filtered<'a>(
+  page_markdowns: &'a [String],
+  line_meta: &'a [Vec<LineMeta>],
+  items: &'a [TextItem],
   ranges: &[(u32, u32)],
   pages_with_tables: &[u32],
+  local_table_pages: &[u32],
   needs_ocr_flags: &[bool],
   exclusions: Option<&ExcludeRegions>,
   scan: &WatermarkScan,
   separator: &str,
   tick: Option<&dyn Fn(u32, u32)>,
-) -> Vec<PageText> {
+) -> Vec<PageTextRef<'a>> {
   let page_count = page_markdowns.len() as u32;
   let filters = exclusions
     .map(|spec| region_exclude::page_filters(spec, page_count))
     .unwrap_or_default();
-  // Watermark indices refer to the original slice, so drop them first. With no
-  // filtering at all the original slice is borrowed (no whole-document copy).
-  let filtered: Option<Vec<TextItem>> = if scan.drop_indices.is_empty() && filters.is_empty() {
-    None
-  } else {
-    let base = watermark::filter_items(items, scan);
-    Some(if filters.is_empty() {
-      base
-    } else {
-      region_exclude::filter_items(&base, &filters)
-    })
-  };
-  let kept: &[TextItem] = filtered.as_deref().unwrap_or(items);
-  let filtered_ranges = filtered.as_ref().map(|v| page_ranges(v, page_count));
-  let kept_ranges: &[(u32, u32)] = filtered_ranges.as_deref().unwrap_or(ranges);
   let wm_pages: std::collections::HashSet<u32> = scan.pages.iter().copied().collect();
   let mut parts = Vec::with_capacity(page_markdowns.len());
   for (i, markdown) in page_markdowns.iter().enumerate() {
@@ -241,54 +205,93 @@ pub fn rebuild_pages_filtered(
       }
     }
     let has_table = pages_with_tables.contains(&page_no);
+    let is_local_table = local_table_pages.contains(&page_no);
     let needs_ocr = needs_ocr_flags.get(i).copied().unwrap_or(false);
     let excluded = filters.get(&page_no).is_some_and(|r| !r.is_empty());
     let watermark_hit = wm_pages.contains(&page_no);
     let untouched = !excluded && !watermark_hit;
 
-    if untouched {
-      // Untouched page: byte-identical to the cached extraction, no per-page
-      // item scan at all.
-      let meta = line_meta.get(i).cloned().unwrap_or_default();
-      parts.push(PageText {
-        markdown: markdown.clone(),
-        line_meta: if meta.is_empty() { None } else { Some(meta) },
+    if untouched || needs_ocr {
+      // Untouched page: byte-identical to the cached extraction, borrowed.
+      // `needs_ocr` pages carry their cached markdown and geometry too.
+      let meta: &[LineMeta] = line_meta.get(i).map(Vec::as_slice).unwrap_or(&[]);
+      parts.push(PageTextRef {
+        markdown: std::borrow::Cow::Borrowed(markdown.as_str()),
+        line_meta: (!meta.is_empty()).then_some(std::borrow::Cow::Borrowed(meta)),
       });
       continue;
     }
 
-    let page_items: Vec<&TextItem> = page_slice(kept, kept_ranges, page_no)
+    if has_table && !excluded && !is_local_table {
+      // Watermark-only hit on a table page: keep pdf-inspector's GFM table and
+      // strip the detected strings out of its cells / rows.
+      parts.push(PageTextRef {
+        markdown: std::borrow::Cow::Owned(watermark::strip_markdown(markdown, &scan.texts)),
+        line_meta: None,
+      });
+      continue;
+    }
+
+    // Filtered rebuild of this page from its own slice only.
+    let (start, _) = ranges
+      .get(page_no.saturating_sub(1) as usize)
+      .copied()
+      .unwrap_or((0, 0));
+    let rects: &[crate::models::RegionRect] = filters
+      .get(&page_no)
+      .map(Vec::as_slice)
+      .unwrap_or(&[]);
+    let slice = page_slice(items, ranges, page_no);
+    let mut kept: Vec<KeptItem<'_>> = Vec::with_capacity(slice.len());
+    for (offset, it) in slice.iter().enumerate() {
+      if scan.drop_indices.contains(&(start as usize + offset)) {
+        continue;
+      }
+      if !rects.is_empty() && region_exclude::hits_item(rects, it) {
+        for piece in region_exclude::split_outside(rects, it) {
+          kept.push(KeptItem::Owned(piece));
+        }
+      } else {
+        kept.push(KeptItem::Borrowed(it));
+      }
+    }
+    let page_items: Vec<&TextItem> = kept
       .iter()
+      .map(KeptItem::as_item)
       .filter(|it| {
         matches!(it.item_type, ItemType::Text | ItemType::FormField)
           && !it.text.trim().is_empty()
       })
       .collect();
 
-    let text = if needs_ocr {
-      // Carry the original geometry through so paragraph joining still sees it.
-      let meta = line_meta.get(i).cloned().unwrap_or_default();
-      PageText {
-        markdown: markdown.clone(),
-        line_meta: if meta.is_empty() { None } else { Some(meta) },
-      }
-    } else if has_table {
-      if excluded {
-        // The excluded items are already gone from `page_items`.
-        PageText::untouched(lines_to_table_markdown(&page_items))
+    if has_table {
+      if is_local_table {
+        // Page markdown was produced locally from `items` (large-document
+        // fallback): re-render the filtered items as the same mixed
+        // paragraphs + GFM table, then text-strip watermark strings that were
+        // embedded in table cells (not item-droppable).
+        let mut rebuilt = lines_to_mixed_table_markdown(&page_items, separator);
+        if watermark_hit {
+          rebuilt = watermark::strip_markdown(&rebuilt, &scan.texts);
+        }
+        parts.push(PageTextRef {
+          markdown: std::borrow::Cow::Owned(rebuilt),
+          line_meta: None,
+        });
       } else {
-        // Watermark-only hit on a table page: keep the pdf-inspector GFM
-        // table and strip the watermark strings out of its cells/rows.
-        PageText::untouched(watermark::strip_markdown(markdown, &scan.texts))
+        // The excluded items are already gone from `page_items`.
+        parts.push(PageTextRef {
+          markdown: std::borrow::Cow::Owned(lines_to_table_markdown(&page_items)),
+          line_meta: None,
+        });
       }
     } else {
       let (markdown, meta) = lines_to_markdown_with_meta(&page_items, separator);
-      PageText {
-        markdown,
-        line_meta: Some(meta),
-      }
-    };
-    parts.push(text);
+      parts.push(PageTextRef {
+        markdown: std::borrow::Cow::Owned(markdown),
+        line_meta: Some(std::borrow::Cow::Owned(meta)),
+      });
+    }
   }
   if let Some(tick) = tick {
     tick(page_count, page_count);
@@ -368,25 +371,6 @@ pub fn merge_ocr_pages(detected: &[u32], page_markdowns: &[String]) -> Vec<u32> 
   pages.sort_unstable();
   pages.dedup();
   pages
-}
-
-/// Rebuild a markdown document from only the given 1-indexed pages, keeping
-/// each page's **original** document page number in its `<!-- Page N -->`
-/// marker regardless of the range, so downstream page attribution (e.g. the
-/// Markdown > Excel export) is unaffected. Pages are emitted in ascending order.
-pub fn rebuild_document_for_pages(page_markdowns: &[String], pages: &[u32]) -> String {
-  pages
-    .iter()
-    .filter(|p| **p >= 1 && **p <= page_markdowns.len() as u32)
-    .map(|p| {
-      let md = page_markdowns
-        .get((*p - 1) as usize)
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-      format!("{}\n\n{md}", page_marker(*p))
-    })
-    .collect::<Vec<_>>()
-    .join("\n\n")
 }
 
 /// Parse a page-range spec (`"1-5,8,12-14"`) into a sorted, deduped list of
@@ -549,11 +533,12 @@ fn lines_to_markdown_with_meta(items: &[&TextItem], separator: &str) -> (String,
 }
 
 /// Rebuild a page as a GFM table from its positioned items, used when an
-/// exclusion region touches a table page (see [`rebuild_pages_excluding`]).
+/// exclusion region touches a table page (see [`rebuild_pages_filtered`]).
 ///
 /// The original GFM table produced by pdf-inspector cannot be filtered by
-/// region, so instead the surviving items (exclusion already applied by
-/// [`region_exclude::filter_items`]) are regrouped into rows and cells by
+/// region, so instead the surviving items (exclusions already applied by
+/// [`rebuild_pages_filtered`] via [`region_exclude::hits_item`] /
+/// [`region_exclude::split_outside`]) are regrouped into rows and cells by
 /// [`group_cells`] and emitted as a fresh GFM table: the first row is the
 /// header, followed by the `---` delimiter, then the data rows. Shorter rows
 /// are padded with empty cells so every row has the same column count.
@@ -609,6 +594,74 @@ fn lines_to_table_markdown(items: &[&TextItem]) -> String {
     out.pop();
   }
   out
+}
+
+/// Rebuild a table-flagged page without pdf-inspector's markdown pass.
+///
+/// The page is first grouped into visual rows/cells ([`group_cells_with_meta`]).
+/// Contiguous runs of at least two multi-cell rows become one GFM table block
+/// (first row as header, `---` delimiter, remaining rows padded to the widest
+/// row); single-cell rows keep their original order as ordinary markdown lines
+/// (title, intro paragraph, footnote, ...). This is the large-document fallback
+/// for table pages: pdf-inspector 1.25's `extract_pages_markdown_mem(Some(pages))`
+/// re-decodes the whole file and scans every item for every selected page
+/// (O(selected × items)), which is unusable on large table-heavy PDFs.
+///
+/// Watermark items have already been dropped from `items`, and the caller
+/// still applies text-level [`watermark::strip_markdown`] afterwards for the
+/// same watermark strings embedded in table cells.
+pub fn lines_to_mixed_table_markdown(items: &[&TextItem], separator: &str) -> String {
+  let (rows, _) = group_cells_with_meta(items);
+  let join = if separator.trim().is_empty() {
+    " "
+  } else {
+    separator
+  };
+  let format_row = |row: &[String], ncols: usize| -> String {
+    let mut line = String::from("|");
+    for col in 0..ncols {
+      line.push(' ');
+      if let Some(cell) = row.get(col) {
+        line.push_str(cell.trim());
+      }
+      line.push_str(" |");
+    }
+    line
+  };
+
+  let mut lines: Vec<String> = Vec::new();
+  let mut i = 0usize;
+  while i < rows.len() {
+    if rows[i].len() < 2 {
+      lines.push(rows[i].join(join));
+      i += 1;
+      continue;
+    }
+    let start = i;
+    while i < rows.len() && rows[i].len() >= 2 {
+      i += 1;
+    }
+    if i - start < 2 {
+      // A lone multi-cell line is not a table grid; keep it as plain text.
+      lines.push(rows[start].join(join));
+      continue;
+    }
+    let block = &rows[start..i];
+    let ncols = block.iter().map(Vec::len).max().unwrap_or(0);
+    let mut table = String::new();
+    table.push_str(&format_row(&block[0], ncols));
+    table.push('\n');
+    table.push('|');
+    for _ in 0..ncols {
+      table.push_str(" --- |");
+    }
+    for row in &block[1..] {
+      table.push('\n');
+      table.push_str(&format_row(row, ncols));
+    }
+    lines.push(table);
+  }
+  lines.join("\n")
 }
 
 /// Split `text` at runs of 2+ consecutive whitespace characters (the visible
@@ -825,29 +878,25 @@ mod tests {
       use_for_all_pages: None,
       total_pages: Some(1),
     };
-    let kept = region_exclude::filter_items(&items, &region_exclude::page_filters(&spec, 1));
-    let refs: Vec<&TextItem> = kept.iter().collect();
-    let md = lines_to_markdown(&refs, " ");
-    let expected = "姓名 年龄\n张三 28\n李四 35";
-    assert_eq!(md, expected);
-  }
-
-  #[test]
-  fn rebuild_document_for_pages_keeps_original_numbers() {
-    let markdowns = vec![
-      "page one".to_string(),
-      "page two".to_string(),
-      "page three".to_string(),
-      "page four".to_string(),
-    ];
-    let md = rebuild_document_for_pages(&markdowns, &[2, 4]);
-    assert_eq!(
-      md,
-      "<!-- Page 2 -->\n\npage two\n\n<!-- Page 4 -->\n\npage four"
+    let ranges = page_ranges(&items, 1);
+    let pages = ["original".to_string()];
+    let metas = [Vec::new()];
+    let scan = WatermarkScan::default();
+    let out = rebuild_pages_filtered(
+      &pages,
+      &metas,
+      &items,
+      &ranges,
+      &[],
+      &[],
+      &[false],
+      Some(&spec),
+      &scan,
+      " ",
+      None,
     );
-    // Out-of-range pages are ignored.
-    let md2 = rebuild_document_for_pages(&markdowns, &[1, 99]);
-    assert_eq!(md2, "<!-- Page 1 -->\n\npage one");
+    let expected = "姓名 年龄\n张三 28\n李四 35";
+    assert_eq!(out[0].markdown, expected);
   }
 
   // --- group_cells / lines_to_table_markdown ---
@@ -919,7 +968,7 @@ mod tests {
     assert_eq!(lines_to_table_markdown(&refs), "");
   }
 
-  // --- rebuild_pages_excluding: table pages stay tables ---
+  // --- rebuild_pages_filtered: exclusions keep table pages as tables ---
 
   /// Regression for the reported bug: a text-type PDF that is entirely tables,
   /// when an exclusion region is drawn on the first page, must keep that page
@@ -947,14 +996,22 @@ mod tests {
       use_for_all_pages: None,
       total_pages: Some(1),
     };
-    let out = rebuild_pages_excluding(
-      &[original_md.to_string()],
-      &[Vec::new()],
+    let ranges = page_ranges(&items, 1);
+    let pages = [original_md.to_string()];
+    let metas = [Vec::new()];
+    let scan = WatermarkScan::default();
+    let out = rebuild_pages_filtered(
+      &pages,
+      &metas,
       &items,
-      &[1],     // page 1 is a table page
+      &ranges,
+      &[1], // page 1 is a table page
+      &[],
       &[false], // text page, no OCR
-      &spec,
+      Some(&spec),
+      &scan,
       "|",
+      None,
     );
     assert_eq!(out.len(), 1);
     // The page is still a GFM table (has the delimiter row), and the excluded
@@ -993,14 +1050,22 @@ mod tests {
       use_for_all_pages: None,
       total_pages: Some(1),
     };
-    let out = rebuild_pages_excluding(
-      &["hello\nworld".to_string()],
-      &[Vec::new()],
+    let ranges = page_ranges(&items, 1);
+    let pages = ["hello\nworld".to_string()];
+    let metas = [Vec::new()];
+    let scan = WatermarkScan::default();
+    let out = rebuild_pages_filtered(
+      &pages,
+      &metas,
       &items,
+      &ranges,
       &[], // no table pages
+      &[],
       &[false],
-      &spec,
+      Some(&spec),
+      &scan,
       "|",
+      None,
     );
     // "hello" was excluded; "world" survives as a plain line, not a table.
     assert_eq!(out[0].markdown, "world");
@@ -1029,14 +1094,22 @@ mod tests {
       use_for_all_pages: None,
       total_pages: Some(2),
     };
-    let out = rebuild_pages_excluding(
-      &[original_md.to_string(), "page two".to_string()],
-      &[Vec::new(), Vec::new()],
+    let ranges = page_ranges(&items, 2);
+    let pages = [original_md.to_string(), "page two".to_string()];
+    let metas = [Vec::new(), Vec::new()];
+    let scan = WatermarkScan::default();
+    let out = rebuild_pages_filtered(
+      &pages,
+      &metas,
       &items,
+      &ranges,
       &[1],
+      &[],
       &[false, false],
-      &spec,
+      Some(&spec),
+      &scan,
       "|",
+      None,
     );
     assert_eq!(out[0].markdown, original_md);
   }
@@ -1115,11 +1188,14 @@ mod tests {
     let scan = watermark::scan(&items, &watermark_opts());
     assert_eq!(scan.removed_items, 1);
     let ranges = page_ranges(&items, 1);
+    let pages = ["hello\nworld\nCONFIDENTIAL".to_string()];
+    let metas = [Vec::new()];
     let out = rebuild_pages_filtered(
-      &["hello\nworld\nCONFIDENTIAL".to_string()],
-      &[Vec::new()],
+      &pages,
+      &metas,
       &items,
       &ranges,
+      &[],
       &[],
       &[false],
       None,
@@ -1142,12 +1218,15 @@ mod tests {
     let scan = watermark::scan(&items, &watermark_opts());
     assert_eq!(scan.removed_items, 1);
     let ranges = page_ranges(&items, 1);
+    let pages = [original_md.to_string()];
+    let metas = [Vec::new()];
     let out = rebuild_pages_filtered(
-      &[original_md.to_string()],
-      &[Vec::new()],
+      &pages,
+      &metas,
       &items,
       &ranges,
       &[1],
+      &[],
       &[false],
       None,
       &scan,
@@ -1168,12 +1247,15 @@ mod tests {
     let original_md = "| 姓名 | 年龄 | 城市 |\n| --- | --- | --- |\n| 张三 | 28 | DRAFT |";
     let empty = WatermarkScan::default();
     let ranges = page_ranges(&items, 1);
+    let pages = [original_md.to_string()];
+    let metas = [Vec::new()];
     let out = rebuild_pages_filtered(
-      &[original_md.to_string()],
-      &[Vec::new()],
+      &pages,
+      &metas,
       &items,
       &ranges,
       &[1],
+      &[],
       &[false],
       None,
       &empty,

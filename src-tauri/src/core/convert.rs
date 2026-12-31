@@ -55,11 +55,10 @@ impl ConvertRun<'_> {
 /// extraction cache (populated by an earlier detection of the same file).
 ///
 /// When `page_range` is `Some`, only those pages participate in the output
-/// (see [`grid_rebuild::rebuild_document_for_pages`]) while each keeps its
-/// original document page number in its marker.
+/// while each keeps its original document page number in its page marker.
 ///
 /// `exclusions` removes the content of user-drawn rectangles from the output
-/// (see [`grid_rebuild::rebuild_pages_excluding`]).
+/// (see [`grid_rebuild::rebuild_pages_filtered`]).
 ///
 /// `text_separator` joins the text items on a rebuilt visual line - the app's
 /// "文本连接符" setting, kept consistent with the OCR engine (see
@@ -119,6 +118,7 @@ pub fn convert_pdf(
 
   // Watermark scan runs on the unfiltered cached items (docs/design/00023);
   // the cache itself is never mutated.
+  let scan_started = Instant::now();
   let watermark_scan = watermark::scan(
     &ext.items,
     &WatermarkOptions {
@@ -126,15 +126,16 @@ pub fn convert_pdf(
       keywords: watermark_keywords.to_vec(),
     },
   );
+  let watermark_ms = scan_started.elapsed().as_millis() as u64;
   let has_exclusions = exclusions.is_some_and(|spec| !spec.pages.is_empty());
 
   // Exclusions / watermark filtering are applied last: the OCR routing above is
   // decided from the unfiltered extraction, so a page emptied by a filter is
   // not mistaken for an image-only page that needs OCR.
   //
-  // Only a filtered run materializes new page strings; the common path borrows
-  // the cached markdowns instead of deep-cloning the whole document
-  // (docs/design/00026 P0-2).
+  // The filtered view borrows every untouched page from the cache; only the
+  // pages that actually change allocate a new string (docs/design/00023 §性能).
+  let filter_started = Instant::now();
   let filtered = if has_exclusions || !watermark_scan.is_empty() {
     let tick_fn = |done: u32, total: u32| run.tick("rebuild", done, total);
     let tick: Option<&dyn Fn(u32, u32)> = if run.progress.is_some() {
@@ -148,6 +149,7 @@ pub fn convert_pdf(
       &ext.items,
       &ext.item_ranges,
       &ext.pages_with_tables,
+      &ext.local_table_pages,
       &ext.needs_ocr_flags,
       exclusions,
       &watermark_scan,
@@ -157,37 +159,67 @@ pub fn convert_pdf(
   } else {
     None
   };
+  let filter_ms = filter_started.elapsed().as_millis() as u64;
   if run.cancelled() {
     return Ok(None);
   }
-  let owned: Option<(Vec<String>, Vec<Vec<grid_rebuild::LineMeta>>)> =
-    filtered.as_ref().map(|texts| {
-      (
-        texts.iter().map(|t| t.markdown.clone()).collect(),
-        texts
-          .iter()
-          .map(|t| t.line_meta.clone().unwrap_or_default())
-          .collect(),
-      )
-    });
-  drop(filtered);
-  let (pages, metas): (&[String], &[Vec<grid_rebuild::LineMeta>]) = match owned.as_ref() {
-    Some((pages, metas)) => (pages.as_slice(), metas.as_slice()),
-    None => (ext.page_markdowns.as_slice(), ext.line_meta.as_slice()),
-  };
 
-  // Paragraph policy: a pure post-process on the per-page markdowns.
+  // Paragraph policy + document assembly: each target page is resolved to a
+  // borrowed (unchanged) or owned (transformed) string and written straight
+  // into one pre-sized output buffer - no intermediate full-document Vec or
+  // full-markdown String clone (docs/design/00023 §性能).
   run.tick("paragraph", 0, 0);
   let paragraph_started = Instant::now();
-  let page_markdowns = paragraph::apply(
-    pages,
-    Some(metas),
-    &ext.pages_with_tables,
-    &ext.pages_with_columns,
-    paragraph_mode,
-  );
-  let markdown = grid_rebuild::rebuild_document_for_pages(&page_markdowns, &target_pages);
+  let mut markdown = String::new();
+  let mut estimate = 0usize;
+  for &page_no in &target_pages {
+    let index = (page_no - 1) as usize;
+    let src: &str = match filtered.as_ref().and_then(|pages| pages.get(index)) {
+      Some(page) => page.markdown.as_ref(),
+      None => ext
+        .page_markdowns
+        .get(index)
+        .map(String::as_str)
+        .unwrap_or(""),
+    };
+    estimate += src.len() + 32;
+  }
+  markdown.reserve(estimate);
+  let mut first = true;
+  for &page_no in &target_pages {
+    let index = (page_no - 1) as usize;
+    if index >= page_count as usize {
+      continue;
+    }
+    let (src, meta): (&str, Option<&[grid_rebuild::LineMeta]>) = match filtered
+      .as_ref()
+      .and_then(|pages| pages.get(index))
+    {
+      Some(page) => (page.markdown.as_ref(), page.line_meta.as_deref()),
+      None => (
+        ext.page_markdowns[index].as_str(),
+        ext.line_meta.get(index).map(Vec::as_slice),
+      ),
+    };
+    let page_md = paragraph::apply_page(
+      src,
+      meta,
+      page_no,
+      &ext.pages_with_tables,
+      &ext.pages_with_columns,
+      paragraph_mode,
+    );
+    if !first {
+      markdown.push_str("\n\n");
+    }
+    first = false;
+    markdown.push_str(&crate::core::page_marker::page_marker(page_no));
+    markdown.push_str("\n\n");
+    markdown.push_str(page_md.trim());
+  }
   let mut timings = ext.timings;
+  timings.watermark_ms = watermark_ms;
+  timings.filter_ms = filter_ms;
   timings.paragraph_ms = paragraph_started.elapsed().as_millis() as u64;
   if run.cancelled() {
     return Ok(None);
@@ -207,4 +239,53 @@ pub fn convert_pdf(
 /// Persist markdown content to an arbitrary user-chosen path.
 pub fn export_markdown(path: &str, content: &str) -> Result<(), String> {
   std::fs::write(path, content).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod bench {
+  use super::*;
+
+  /// Manual large-document benchmark: `DOCCRAFT_BENCH_PDF=<path> cargo test
+  /// --lib bench_convert_file -- --ignored --nocapture`. Not part of the normal
+  /// test run; kept so watermark / large-PDF performance can be re-measured.
+  #[test]
+  #[ignore = "manual benchmark, set DOCCRAFT_BENCH_PDF"]
+  fn bench_convert_file() {
+    let path = std::env::var("DOCCRAFT_BENCH_PDF").expect("set DOCCRAFT_BENCH_PDF");
+    let strip = std::env::var("DOCCRAFT_BENCH_STRIP").map(|v| v != "0").unwrap_or(true);
+    let started = Instant::now();
+    let progress = |stage: &'static str, current: u32, total: u32| {
+      eprintln!(
+        "[bench] t={}ms stage={stage} {current}/{total}",
+        started.elapsed().as_millis()
+      );
+    };
+    let run = ConvertRun {
+      cancel: None,
+      progress: Some(&progress),
+    };
+    let res = convert_pdf(
+      &path,
+      false,
+      None,
+      None,
+      "|",
+      ParagraphMode::Guided,
+      strip,
+      &[],
+      true,
+      &run,
+    )
+    .expect("convert")
+    .expect("not cancelled");
+    if let Ok(out) = std::env::var("DOCCRAFT_BENCH_OUT") {
+      std::fs::write(out, &res.markdown).expect("write markdown");
+    }
+    println!(
+      "BENCH elapsed_ms={} md_bytes={} timings={:?}",
+      started.elapsed().as_millis(),
+      res.markdown.len(),
+      res.stage_timings
+    );
+  }
 }

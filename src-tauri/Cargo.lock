@@ -1247,6 +1247,7 @@ dependencies = [
  "base64 0.23.1",
  "cc",
  "image",
+ "memmap2",
  "ndarray 0.17.2",
  "ocr-rs",
  "pdf-inspector",

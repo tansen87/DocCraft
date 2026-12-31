@@ -436,3 +436,57 @@ pub watermark_keywords: Vec<String>, // 默认空
 | **P0** | 新增 `core/watermark.rs`（scan / filter_items / strip_markdown + 单测）；`grid_rebuild::rebuild_pages_filtered`；`convert.rs` 与 `ocr.rs::start_session` 接入；`AppSettings.strip_watermark`（默认 false）；`settings.tsx` 开关 + i18n；`docs/index.md` 功能条目 | ★★★ **已完成** 约 0.5–1 天 |
 | **P1** | `watermark_keywords` 设置与 UI；`line_draw.rs` 接入；`HybridSession.watermark_texts` 对 OCR 页 `strip_markdown`；AI OCR 默认提示词补充水印忽略 | ★★ **已完成** 约 0.5 天 |
 | **P2** | 页眉页脚区域区分（降低浅色重复脚注误删）；本地 OCR 跨页重复短行启发式；根据真实样本调优阈值/补充规则 | ★ 约 0.5 天 |
+
+---
+
+## 11. 性能优化：大文件 + 水印（2026-12-31）
+
+### 11.1 问题定位
+
+1. **水印扫描存在近似平方级退化**：旧 `DocStats::build` 为每个候选项保存归一化 `String` 并建 `RepeatInfo`（含每页 `HashSet` + centres），`scan()` 又对**每个 item** 无条件调用 `is_anchored`，每次重新分配并排序 `centres`（长度为页数）。斜向/平铺水印每页出现多次，总成本 ≈ `出现次数 × 页数 log 页数`，4.8 万页文档仅扫描就要数十分钟，同时可为唯一正文短句保留数十万个堆字符串。
+2. **水印命中后整份文档被多次深拷贝**：旧 `filter_items` 用 `items.to_vec()` 全量克隆 `TextItem`（含 3 个 `String`）；`rebuild_pages_filtered` 对未受影响页也克隆 markdown 与 `line_meta`；`convert.rs` 再克隆进 `owned` 并 drop `filtered`；`ocr.rs` 会话即使无过滤也无条件 `page_markdowns.clone()` + `line_meta.clone()`；`paragraph::apply` 在默认 Guided 下逐页 `md.clone()`。
+3. **文件读取与 single-pass 表格回退**：`extract_fresh` 用 `std::fs::read` 把整个 PDF 复制进堆。`single_pass` 下表格页回退调用 `pdf_inspector::extract_pages_markdown_mem(buffer, Some(pages))`，而 `pdf-inspector 1.25.2` 即使传入页子集也会先抽取**整份文档**的 items 并 `all_items.clone()`（上游 `src/lib.rs:638-665`），因此含表格的文档实际解码两次，是当前解码耗时与峰值内存的主要来源；需上游提供“复用已解码文档/items 生成指定页 markdown”的接口才能根治（见 §11.4）。
+4. `StageTimings` 缺少水印扫描与过滤重建分段计时，难以定位慢点。
+
+### 11.2 改动
+
+- `watermark.rs`：`DocStats::build` 改为两遍线性扫描。第一遍只记 `(u64 FNV 归一化键 -> {last_page, 页数})` 与字体位 `HashMap<u32, usize>` 字重直方图，不为唯一文本保留字符串；仅对跨页重复的少量候选在第二遍收集每页首个中心，`select_nth_unstable`（O(n)）一次求中位数得到 `anchored`。`scan()` 每项只做 O(1) 判定，关键词循环外归一化一次。新增 200 页 × 12 处平铺水印（2400 项）回归测试。
+- `grid_rebuild.rs`：`rebuild_pages_filtered` 返回借用型 `PageTextRef<'a>`（`Cow` markdown / `Cow<[LineMeta]>`）；按页切片跳过 `scan.drop_indices`，排除矩形逐项判断并仅在命中时 `split_outside` 生成局部 `Owned` 项（`KeptItem`）；未受影响页零拷贝，不再全量 `filter_items`。
+- `convert.rs`：逐页按需 `paragraph::apply_page` 后直接写入预分配容量的单个输出 `String`，删除 `owned`/整份 `paragraph::apply` 中间副本；`StageTimings` 增加 `watermark_ms` / `filter_ms`。
+- `ocr.rs`：`HybridSession` 改为持有 `Arc<FullExtraction>` + `page_overrides: HashMap<u32, String>`（只存真正改写的页），去掉整份页数组/行几何/段落策略的三重克隆；`watermark_texts` 移动而非 clone。
+- `paragraph.rs`：新增 `apply_page` 返回 `Cow<str>`，Guided / 表格页 / 多栏页直接借用；原 `apply` 保留为薄封装。
+- `extract_cache.rs`：`memmap2` 只读映射 PDF（失败回退 `std::fs::read`），消除大文件整份堆副本。另新增**大文档表格页本地回退**：当 `table_pages × items ≥ 8,000,000` 或 `items ≥ 300,000` 时，不再把表格页交给上游 `extract_pages_markdown_mem(Some(pages))`（该调用会完整重解码整份文档并对每个选中页扫描全部 items，O(选中页数 × items)），而是用已抽取的 `items` 在 `grid_rebuild::lines_to_mixed_table_markdown` 本地重建（连续多单元格行成 GFM 表块、单单元格行保留为普通文本行）；`FullExtraction.local_table_pages` 记录这些页，水印/排除过滤时按 item 级重建后再做 `strip_markdown` 清掉嵌入单元格的水印字符串。水印规则补充 **R2b**：`repeated && pale && oversized` 即命中（不再要求锚定），覆盖平铺水印被 pdf-inspector 合并成长度不同文本项、中心位置逐页漂移导致旧 R2 漏删的情况。
+- `models.rs` / `src/lib/types.ts`：`StageTimings` 增加 `watermarkMs` / `filterMs`。
+
+### 11.3 实测
+
+测试文件由 `script/gen_watermark_pdf.py` 生成（默认全水印：diagonal / tiled / stamp / keyword；每 7 页一张表格、每 10 页一张矢量图、5 段正文）。同机 debug 测试构建（`DOCCRAFT_BENCH_PDF=<file> cargo test --lib bench_convert_file -- --ignored --nocapture`），峰值工作集为外部 100ms 采样。debug 构建下解码部分受机器负载影响有 ±50% 波动，水印/过滤分段为确定性计时：
+
+| 文件 | 指标 | 优化前 | 优化后 |
+|---|---|---|---|
+| 500 页 / 1.0 MB | 总耗时 | 7.69 s | 7.66 s |
+| | 水印扫描 + 过滤重建 | ≈ 0.74 s（总耗时减已计时阶段） | 0.22 s（`watermark_ms 0.105 + filter_ms 0.114`） |
+| | 峰值工作集 | 52.1 MB | 52.1 MB |
+| 2000 页 / 4.0 MB | 总耗时 | 59.17 s | 14.38–23.07 s（两次运行，debug CPU 波动） |
+| | 水印扫描 + 过滤重建 | ≈ 7.09 s | 0.70–1.25 s（`watermark_ms` 0.38–0.74 + `filter_ms` 0.33–0.51） |
+| | 峰值工作集 | 147.8 MB | 73.1 MB |
+| 6000 页 / 11.8 MB | 总耗时 | 168.76 s（其中 markdown 回退 122.3 s） | 85.79 s（markdown 0；items 77.2 s + rebuild 0.26 s + watermark 2.22 s + filter 1.49 s + paragraph 0.06 s） |
+| | 水印扫描 + 过滤重建 | — | 3.70 s（`watermark_ms 2.215 + filter_ms 1.487`） |
+| | 峰值工作集 | 402.2 MB | 150.7 MB |
+| 48000 页 / 94.6 MiB（99.2 MB） | 全量转换 | 1240 s 未完成（峰值 3.0 GB，已终止） | 434.5 s 完成（items 360.3 s + rebuild 1.6 s + watermark 9.6 s + filter 8.7 s + paragraph 1.9 s；markdown 0） |
+| | 输出 / 峰值工作集 | — | `md_bytes` 106.77 MB / 1024.8 MB |
+
+结论：
+
+- 水印扫描 + 过滤重建随页数保持线性：2000 页 ≈1 s、6000 页 3.70 s；旧实现在 2000 页已需 ≈7.1 s，并按 `出现次数 × 页数 log 页数` 继续膨胀（6000 页外推 ≈54 s，4.8 万页需数十分钟）。
+- 大文档表格页改走本地回退后，6000 页文档总耗时 169 s → 86 s（`markdown_ms` 122 s → 0），峰值工作集 402 MB → 151 MB；2000 页文档总耗时 59 s → 14–24 s（受 debug 构建 CPU 波动影响），峰值 148 MB → 73 MB；**99.2 MB / 4.8 万页** 文档在 debug 构建下 434.5 s 完成（其中解码 360 s，水印扫描 9.6 s、过滤重建 8.7 s），峰值 1024.8 MB；优化前同一文件 1240 s 仍未完成、峰值已达 3.0 GB，水印扫描按旧平方模型外推还需数十分钟。
+- 水印准确度：新增 R2b 后，pdf-inspector 把多列平铺水印合并成长度不同、位置逐页漂移的文本项（如 `CONFIDENTIALCONFIDENTIALCONFIDENTIAL`）也会被正确删除；500 页样本的 `md_bytes` 从 1158064 变为 1116550（少掉的正是此前漏删的平铺水印行/表头残留），2000/6000/48000 页的表格页按本地重建输出规范 GFM 表格（单元格水印被清空、行列数正确），逐页保留 `<!-- Page N -->` 标记。
+- 回归：`cargo test --lib` 183 通过（新增 R2b、200 页 × 12 处平铺水印回归、表格页本地水印过滤）；`pnpm exec tsc --noEmit` 通过。
+- 剩余可优化项见 §11.4。
+
+### 11.4 后续（P2）
+
+- **（中优先级）表格页本地重建的保真度评估**：当前仅在超过 work/item 阈值的大文档启用；后续可用更多真实表格样本（合并单元格、多级表头、跨页表）对比上游 markdown，必要时细化 [`grid_rebuild::lines_to_mixed_table_markdown`] 的表格块判定（目前以“≥2 单元格的连续行”为表块）。
+- 对超出缓存预算的超大文档，可将 `items` 持久化到磁盘临时缓存（按路径 + mtime + 大小失效），页 markdown / `line_meta` 常驻内存，兼顾内存与重复转换速度。
+- 仍可向 `pdf-inspector` 上游反馈 `extract_pages_markdown_mem(Some(pages))` 的 O(选中页数 × items) 行为（按页预分桶 `items/rects/lines`、去掉两处 `all_items.clone()`）。
+- IPC 层按页/原始字节返回超大 markdown，避免 JSON 序列化副本。

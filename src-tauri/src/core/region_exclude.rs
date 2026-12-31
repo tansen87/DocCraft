@@ -102,37 +102,8 @@ pub fn hits_box(rects: &[RegionRect], left: f64, bottom: f64, width: f64, height
     .any(|r| left < r.x + r.width && right > r.x && bottom < r.y + r.height && top > r.y)
 }
 
-/// Remove the excluded content from a list of text items, keeping every item
-/// that survives in its original order. Pass the map built by [`page_filters`].
-///
-/// pdf-inspector merges runs on a visual line, so one item can span several
-/// columns of a borderless grid (e.g. a report line "Alice  28  Beijing").
-/// Dropping the whole item when a column band overlaps it would erase entire
-/// rows; instead the overlapped characters are removed and the remaining
-/// pieces are kept, so only the excluded column's text disappears. A rect
-/// that covers the item's full horizontal span still removes it entirely
-/// (the header/footer use case).
-pub fn filter_items(items: &[TextItem], filters: &HashMap<u32, Vec<RegionRect>>) -> Vec<TextItem> {
-  if filters.is_empty() {
-    return items.to_vec();
-  }
-  let mut out = Vec::with_capacity(items.len());
-  for it in items {
-    let Some(rects) = filters.get(&it.page) else {
-      out.push(it.clone());
-      continue;
-    };
-    if !hits_item(rects, it) {
-      out.push(it.clone());
-      continue;
-    }
-    out.extend(split_outside(rects, it));
-  }
-  out
-}
-
 /// Split `it` into items carrying only the characters outside every rect.
-fn split_outside(rects: &[RegionRect], it: &TextItem) -> Vec<TextItem> {
+pub(crate) fn split_outside(rects: &[RegionRect], it: &TextItem) -> Vec<TextItem> {
   let height = (it.height as f64).max(it.font_size as f64);
   split_box_outside(
     rects,
@@ -349,23 +320,26 @@ mod tests {
   }
 
   #[test]
-  fn items_overlapping_a_rect_are_dropped() {
+  fn items_overlapping_a_rect_are_detected() {
     let s = spec(vec![page(1, vec![rect(0.0, 700.0, 595.0, 142.0)])], false);
-    let items = vec![
+    let filters = page_filters(&s, 1);
+    let rects = filters.get(&1).expect("page 1 rects");
+    let items = [
       item("header", 72.0, 780.0, 40.0, 12.0), // inside
       item("body", 72.0, 600.0, 40.0, 12.0),   // below
     ];
-    let kept = filter_items(&items, &page_filters(&s, 1));
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].text, "body");
+    assert!(hits_item(rects, &items[0]));
+    assert!(!hits_item(rects, &items[1]));
   }
 
   #[test]
   fn touching_edges_are_not_excluded() {
     // The item ends exactly where the rect begins: no overlap.
     let s = spec(vec![page(1, vec![rect(100.0, 700.0, 100.0, 100.0)])], false);
-    let items = vec![item("left", 0.0, 700.0, 100.0, 12.0)];
-    assert_eq!(filter_items(&items, &page_filters(&s, 1)).len(), 1);
+    let filters = page_filters(&s, 1);
+    let rects = filters.get(&1).expect("page 1 rects");
+    let line = item("left", 0.0, 700.0, 100.0, 12.0);
+    assert!(!hits_item(rects, &line));
   }
 
   #[test]
@@ -381,14 +355,13 @@ mod tests {
   }
 
   #[test]
-  fn empty_spec_keeps_every_item() {
+  fn empty_spec_yields_no_page_filters() {
     let s = ExcludeRegions {
       pages: Vec::new(),
       use_for_all_pages: None,
       total_pages: None,
     };
-    let items = vec![item("a", 0.0, 0.0, 10.0, 12.0)];
-    assert_eq!(filter_items(&items, &page_filters(&s, 1)).len(), 1);
+    assert!(page_filters(&s, 1).is_empty());
   }
 
   /// A whole row merged by pdf-inspector (`"Alice   28    Beijing"` as one
@@ -400,8 +373,10 @@ mod tests {
       vec![page(1, vec![rect(113.0, 0.0, 9.0, 842.0)])], // over the "28" token
       false,
     );
+    let filters = page_filters(&s, 1);
+    let rects = filters.get(&1).expect("page 1 rects");
     let line = item("Alice   28    Beijing", 72.0, 770.0, 100.0, 12.0);
-    let kept = filter_items(&[line], &page_filters(&s, 1));
+    let kept = split_outside(rects, &line);
     // The full-width item is split; the excluded token is gone, both sides keep.
     assert_eq!(kept.len(), 2);
     assert_eq!(kept[0].text.trim(), "Alice");
@@ -412,8 +387,10 @@ mod tests {
   #[test]
   fn full_width_band_removes_the_whole_line() {
     let s = spec(vec![page(1, vec![rect(0.0, 700.0, 595.0, 142.0)])], false);
+    let filters = page_filters(&s, 1);
+    let rects = filters.get(&1).expect("page 1 rects");
     let line = item("header text", 72.0, 780.0, 100.0, 12.0);
-    assert!(filter_items(&[line], &page_filters(&s, 1)).is_empty());
+    assert!(split_outside(rects, &line).is_empty());
   }
 
   /// Split pieces keep their geometry so downstream line grouping is
@@ -422,8 +399,10 @@ mod tests {
   fn split_pieces_preserve_item_metadata() {
     // Band covering the middle gap chars (idx 2-3): "AB" and "CD" both survive.
     let s = spec(vec![page(1, vec![rect(120.0, 0.0, 20.0, 842.0)])], false);
+    let filters = page_filters(&s, 1);
+    let rects = filters.get(&1).expect("page 1 rects");
     let line = item("AB  CD", 100.0, 770.0, 60.0, 12.0);
-    let kept = filter_items(&[line.clone()], &page_filters(&s, 1));
+    let kept = split_outside(rects, &line);
     assert_eq!(kept.len(), 2);
     for piece in &kept {
       assert_eq!(piece.y, line.y);

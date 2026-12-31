@@ -2,6 +2,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use pdf_inspector::extractor::ItemType;
 use pdf_inspector::{PdfError, TextItem};
 
 use crate::core::grid_rebuild;
@@ -25,6 +26,11 @@ pub struct FullExtraction {
   pub pages_with_tables: Vec<u32>,
   /// 1-indexed pages where multi-column layout was detected.
   pub pages_with_columns: Vec<u32>,
+  /// 1-indexed table pages whose markdown was rebuilt locally from `items`
+  /// (large-document fallback for pdf-inspector's O(pages × items) markdown
+  /// pass). When watermarks / exclusions filter such a page it must be
+  /// re-rendered item-level via [`grid_rebuild::lines_to_mixed_table_markdown`].
+  pub local_table_pages: Vec<u32>,
   /// True if any page has tables or columns.
   pub is_complex: bool,
   /// Positioned text items used by line-draw table extraction. Sorted by page.
@@ -53,7 +59,9 @@ impl FullExtraction {
         + meta.capacity() * std::mem::size_of::<LineMeta>();
     }
     bytes += self.needs_ocr_flags.capacity();
-    bytes += (self.pages_with_tables.capacity() + self.pages_with_columns.capacity())
+    bytes += (self.pages_with_tables.capacity()
+      + self.pages_with_columns.capacity()
+      + self.local_table_pages.capacity())
       * std::mem::size_of::<u32>();
     bytes
   }
@@ -304,6 +312,40 @@ pub fn peek_extraction(path: &str) -> Option<Arc<FullExtraction>> {
     .map(|entry| Arc::clone(&entry.extraction))
 }
 
+/// Large-document guard for pdf-inspector's O(selected pages × items) table
+/// markdown fallback: past either limit, table pages are rebuilt locally from
+/// the already extracted items (see docs/design/00023 §11.4).
+const LOCAL_TABLE_WORK_LIMIT: usize = 8_000_000;
+const LOCAL_TABLE_ITEM_LIMIT: usize = 300_000;
+
+/// File bytes for one extraction: a read-only memory map when available, or a
+/// heap buffer as fallback. The map is dropped when `extract_fresh` returns.
+enum PdfBytes {
+  Mapped(memmap2::Mmap),
+  Owned(Vec<u8>),
+}
+
+impl PdfBytes {
+  fn as_slice(&self) -> &[u8] {
+    match self {
+      PdfBytes::Mapped(map) => map,
+      PdfBytes::Owned(bytes) => bytes,
+    }
+  }
+}
+
+fn read_pdf_bytes(path: &str) -> Result<PdfBytes, PdfError> {
+  match std::fs::File::open(path) {
+    // SAFETY: the mapping is read-only and stays alive for the whole
+    // extraction; pdf-inspector only reads from the slice.
+    Ok(file) => match unsafe { memmap2::Mmap::map(&file) } {
+      Ok(map) => Ok(PdfBytes::Mapped(map)),
+      Err(_) => Ok(PdfBytes::Owned(std::fs::read(path)?)),
+    },
+    Err(error) => Err(error.into()),
+  }
+}
+
 /// Decode the document and rebuild every page, recording per-stage timings so a
 /// slow document can be diagnosed without a profiler (docs/design/00026 P0-3).
 ///
@@ -329,15 +371,18 @@ fn extract_fresh(
     }
   };
 
-  // Read the file once and hand the same buffer to every pdf-inspector pass
-  // (instead of letting each pass load its own copy of the whole document).
+  // Map the file once (falling back to a heap read when mapping fails, e.g.
+  // on a filesystem without mmap support) and hand the same bytes to every
+  // pdf-inspector pass. Mapping avoids an extra 100 MB+ heap copy of a large
+  // PDF living next to the decoded items (docs/design/00023 §性能).
   let started = Instant::now();
-  let buffer = std::fs::read(path)?;
+  let mapped = read_pdf_bytes(path)?;
+  let buffer: &[u8] = mapped.as_slice();
   timings.read_ms = started.elapsed().as_millis() as u64;
 
   tick("items");
   let started = Instant::now();
-  let mut items = pdf_inspector::extract_text_with_positions_mem(&buffer)?;
+  let mut items = pdf_inspector::extract_text_with_positions_mem(buffer)?;
   items.sort_by_key(|it| it.page);
   timings.items_ms = started.elapsed().as_millis() as u64;
 
@@ -346,7 +391,7 @@ fn extract_fresh(
     // No page count from detection: the detector only scans content, which is
     // far cheaper than a full extraction, and items alone cannot see trailing
     // blank pages.
-    _ => pdf_inspector::detect_pdf_mem(&buffer)
+    _ => pdf_inspector::detect_pdf_mem(buffer)
       .map(|det| det.page_count)
       .unwrap_or_else(|_| items.iter().map(|it| it.page).max().unwrap_or(0)),
   };
@@ -356,16 +401,47 @@ fn extract_fresh(
   // and pages whose paragraph joining must respect column boundaries. One
   // sharded pass over the items yields both (docs/design/00026 P2-10).
   let signals = layout_probe::analyze(&items, &ranges, page_count);
-  let upstream_pages: Vec<u32> = if single_pass {
+  // Table pages normally borrow pdf-inspector's own markdown so GFM output is
+  // identical to the legacy path. That call re-decodes the whole document and
+  // scans every item once per selected page (O(selected pages × items)), so on
+  // large documents it becomes the dominant cost. Past these thresholds the
+  // table pages are rebuilt locally from the already extracted items instead
+  // (same fallback idea as exclusion-filtered table pages).
+  let table_pages: Vec<u32> = if single_pass {
     signals
       .iter()
       .enumerate()
-      .filter(|(_, signal)| signal.table || signal.garbled)
+      .filter(|(_, signal)| signal.table)
       .map(|(index, _)| index as u32 + 1)
       .collect()
   } else {
     Vec::new()
   };
+  let garbled_pages: Vec<u32> = if single_pass {
+    signals
+      .iter()
+      .enumerate()
+      .filter(|(_, signal)| signal.garbled)
+      .map(|(index, _)| index as u32 + 1)
+      .collect()
+  } else {
+    Vec::new()
+  };
+  let local_table_fallback = single_pass
+    && !table_pages.is_empty()
+    && (table_pages.len().saturating_mul(items.len()) >= LOCAL_TABLE_WORK_LIMIT
+      || items.len() >= LOCAL_TABLE_ITEM_LIMIT);
+  let mut upstream_pages: Vec<u32> = if single_pass {
+    garbled_pages
+      .iter()
+      .chain(table_pages.iter().filter(|_| !local_table_fallback))
+      .copied()
+      .collect()
+  } else {
+    Vec::new()
+  };
+  upstream_pages.sort_unstable();
+  upstream_pages.dedup();
   let column_pages: Vec<u32> = signals
     .iter()
     .enumerate()
@@ -381,8 +457,38 @@ fn extract_fresh(
     let mut markdowns = rebuilt.markdowns;
     let mut line_meta = rebuilt.line_meta;
     let mut needs_ocr_flags = rebuilt.needs_ocr_flags;
-    let mut pages_with_tables = Vec::new();
+    let mut pages_with_tables = if local_table_fallback {
+      table_pages.clone()
+    } else {
+      Vec::new()
+    };
     let mut pages_with_columns = column_pages;
+
+    if local_table_fallback {
+      // Rebuild table pages from their own item slice (linear, no second
+      // decode). Text-level watermark stripping happens later in the
+      // conversion filter, exactly like table pages kept from upstream.
+      tick("rebuild");
+      for &page_no in &table_pages {
+        let index = (page_no - 1) as usize;
+        if index >= markdowns.len() {
+          continue;
+        }
+        let (start, end) = ranges.get(index).copied().unwrap_or((0, 0));
+        let slice = items
+          .get(start as usize..end as usize)
+          .unwrap_or(&[]);
+        let page_items: Vec<&TextItem> = slice
+          .iter()
+          .filter(|it| {
+            matches!(it.item_type, ItemType::Text | ItemType::FormField)
+              && !it.text.trim().is_empty()
+          })
+          .collect();
+        markdowns[index] = grid_rebuild::lines_to_mixed_table_markdown(&page_items, separator);
+        line_meta[index] = Vec::new();
+      }
+    }
 
     if !upstream_pages.is_empty() {
       // Only the pages that need pdf-inspector's own markdown are handed to it;
@@ -391,7 +497,7 @@ fn extract_fresh(
       tick("markdown");
       let markdown_started = Instant::now();
       let zero_based: Vec<u32> = upstream_pages.iter().map(|page| page - 1).collect();
-      let upstream = pdf_inspector::extract_pages_markdown_mem(&buffer, Some(&zero_based))?;
+      let upstream = pdf_inspector::extract_pages_markdown_mem(buffer, Some(&zero_based))?;
       timings.markdown_ms = markdown_started.elapsed().as_millis() as u64;
       for page in &upstream.pages {
         let index = page.page as usize;
@@ -415,6 +521,11 @@ fn extract_fresh(
         needs_ocr_flags,
         pages_with_tables,
         pages_with_columns,
+        local_table_pages: if local_table_fallback {
+          table_pages
+        } else {
+          Vec::new()
+        },
         is_complex,
         items,
         item_ranges: ranges,
@@ -427,7 +538,7 @@ fn extract_fresh(
   // as the exact-output fallback (`singlePassExtraction` off).
   tick("markdown");
   let started = Instant::now();
-  let pages = pdf_inspector::extract_pages_markdown_mem(&buffer, None)?;
+  let pages = pdf_inspector::extract_pages_markdown_mem(buffer, None)?;
   timings.markdown_ms = started.elapsed().as_millis() as u64;
 
   tick("rebuild");
@@ -454,6 +565,7 @@ fn extract_fresh(
       needs_ocr_flags: pages.pages.iter().map(|p| p.needs_ocr).collect(),
       pages_with_tables: pages.pages_with_tables,
       pages_with_columns: pages.pages_with_columns,
+      local_table_pages: Vec::new(),
       is_complex: pages.is_complex,
       items,
       item_ranges: ranges,
@@ -505,6 +617,7 @@ mod tests {
       needs_ocr_flags: vec![false],
       pages_with_tables: Vec::new(),
       pages_with_columns: Vec::new(),
+      local_table_pages: Vec::new(),
       is_complex: false,
       items: vec![item("hello")],
       item_ranges: vec![(0, 1)],

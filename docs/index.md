@@ -84,7 +84,12 @@ and Simplified Chinese - switchable at runtime.
   (`core/watermark.rs`), dropped at item level on text pages and draw-table
   extraction, and stripped at text level from GFM table cells and OCR results.
   A user keyword list (`watermarkKeywords`) always removes matching text; the
-  extraction cache stays unfiltered so toggling never re-decodes the PDF. See
+  extraction cache stays unfiltered so toggling never re-decodes the PDF. The
+  scan is linear in the number of positioned items (repeated/anchor verdicts
+  are computed once per distinct text), a filtered conversion borrows every
+  untouched page from the cache instead of copying the document, and the file
+  is memory-mapped during extraction, keeping large watermarked PDFs fast and
+  memory-flat. See
   [design/00023_pdf-watermark-removal.md](./design/00023_pdf-watermark-removal.md).
 - **Memory release on file switch / tray hide** - deleting or switching a PDF
   releases the backend's cached full-document extraction immediately

@@ -749,8 +749,14 @@ pub async fn ai_recognize_image(
 /// kept as plain markdown; OCR pages are streamed in one at a time so only a
 /// single page image (not the whole document) is ever in memory.
 pub struct HybridSession {
-  /// Per-page markdown for the whole document (0-indexed), matching `info.page_count`.
-  pub pages: Vec<String>,
+  /// Shared extraction the session was built from. Pages unchanged by
+  /// watermark filtering / paragraph policy are read straight from here; only
+  /// pages whose markdown actually changed are stored in `page_overrides`
+  /// (docs/design/00023 §性能 - no full-document clone per session).
+  pub pages: Arc<extract_cache::FullExtraction>,
+  /// 1-indexed pages whose final markdown differs from `pages.page_markdowns`
+  /// (watermark / exclusion rebuild or a non-Guided paragraph policy).
+  pub page_overrides: HashMap<u32, String>,
   /// 1-indexed pages included in this session's output. When a page range was
   /// requested this is the parsed, clamped range; otherwise it is every page
   /// in the document. Empty pages are matched by original page number so the
@@ -902,39 +908,65 @@ pub fn start_session(
     },
   );
   let has_exclusions = exclusions.is_some_and(|spec| !spec.pages.is_empty());
-  let (page_markdowns, line_meta): (Vec<String>, Vec<Vec<grid_rebuild::LineMeta>>) =
-    if has_exclusions || !watermark_scan.is_empty() {
-      let texts = grid_rebuild::rebuild_pages_filtered(
-        page_markdowns,
-        &ext.line_meta,
-        &ext.items,
-        &ext.item_ranges,
+  // Only pages whose final markdown differs from the cached extraction are
+  // kept as owned overrides; everything else stays borrowed from `ext.data`.
+  let mut page_overrides: HashMap<u32, String> = HashMap::new();
+  if has_exclusions || !watermark_scan.is_empty() {
+    let pages = grid_rebuild::rebuild_pages_filtered(
+      page_markdowns,
+      &ext.line_meta,
+      &ext.items,
+      &ext.item_ranges,
+      &ext.pages_with_tables,
+      &ext.local_table_pages,
+      &ext.needs_ocr_flags,
+      exclusions,
+      &watermark_scan,
+      &text_separator,
+      None,
+    );
+    for (i, page) in pages.iter().enumerate() {
+      let page_no = (i + 1) as u32;
+      let final_md = paragraph::apply_page(
+        &page.markdown,
+        page.line_meta.as_deref(),
+        page_no,
         &ext.pages_with_tables,
-        &ext.needs_ocr_flags,
-        exclusions,
-        &watermark_scan,
-        &text_separator,
-        None,
+        &ext.pages_with_columns,
+        paragraph_mode,
       );
-      (
-        texts.iter().map(|t| t.markdown.clone()).collect(),
-        texts
-          .iter()
-          .map(|t| t.line_meta.clone().unwrap_or_default())
-          .collect(),
-      )
-    } else {
-      (page_markdowns.clone(), ext.line_meta.clone())
-    };
-  // Paragraph policy: a pure post-process on the per-page markdowns (the
-  // extraction cache stays in the canonical line-per-visual-line form).
-  let page_markdowns = paragraph::apply(
-    &page_markdowns,
-    Some(&line_meta),
-    &ext.pages_with_tables,
-    &ext.pages_with_columns,
-    paragraph_mode,
-  );
+      // `apply_page` borrows either from the cached markdown or from the
+      // rebuilt page; the double-borrow case is the only one that is
+      // byte-identical to the cached extraction.
+      let unchanged = matches!(
+        (&page.markdown, &final_md),
+        (
+          std::borrow::Cow::Borrowed(_),
+          std::borrow::Cow::Borrowed(_)
+        )
+      );
+      if !unchanged {
+        page_overrides.insert(page_no, final_md.into_owned());
+      }
+    }
+  } else if paragraph_mode != crate::models::ParagraphMode::Guided {
+    // Paragraph policy is a post-process: only non-default modes rewrite pages.
+    for (i, markdown) in page_markdowns.iter().enumerate() {
+      let page_no = (i + 1) as u32;
+      let meta = ext.line_meta.get(i).map(Vec::as_slice);
+      let final_md = paragraph::apply_page(
+        markdown,
+        meta,
+        page_no,
+        &ext.pages_with_tables,
+        &ext.pages_with_columns,
+        paragraph_mode,
+      );
+      if let std::borrow::Cow::Owned(text) = final_md {
+        page_overrides.insert(page_no, text);
+      }
+    }
+  }
 
   let (resolved, skipped_pages, skip_reason): (
     Option<(String, String, String)>,
@@ -973,7 +1005,8 @@ pub fn start_session(
   let ocr_configured = resolved.is_some() || ocr_mode.is_local();
 
   let session = HybridSession {
-    pages: page_markdowns,
+    pages: ext.data,
+    page_overrides,
     target_pages,
     info: info.clone(),
     resolved,
@@ -986,7 +1019,7 @@ pub fn start_session(
     skip_reason,
     start,
     ocr_mode,
-    watermark_texts: watermark_scan.texts.clone(),
+    watermark_texts: watermark_scan.texts,
   };
 
   let mut map = store.lock();
@@ -1234,11 +1267,15 @@ pub fn finish_session(store: &HybridStore, session_id: &str) -> Result<ConvertRe
             watermark::strip_markdown(m, &session.watermark_texts)
           }
           Some(m) => m.clone(),
-          None => session
-            .pages
-            .get(page_1.saturating_sub(1) as usize)
-            .map(|p| p.trim().to_string())
-            .unwrap_or_default(),
+          None => match session.page_overrides.get(&page_1) {
+            Some(m) => m.trim().to_string(),
+            None => session
+              .pages
+              .page_markdowns
+              .get(page_1.saturating_sub(1) as usize)
+              .map(|p| p.trim().to_string())
+              .unwrap_or_default(),
+          },
         }
       };
       format!("{}\n\n{md}", page_marker(page_1))

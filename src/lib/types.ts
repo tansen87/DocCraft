@@ -38,6 +38,10 @@ export interface StageTimings {
   itemsMs: number;
   /** Per-page line rebuild from items. */
   rebuildMs: number;
+  /** Document-wide watermark scan (when watermark filtering is enabled). */
+  watermarkMs: number;
+  /** Rebuilding the pages touched by watermark / exclusion filters. */
+  filterMs: number;
   /** Paragraph policy + document assembly. */
   paragraphMs: number;
   /** True when the decode came from the extraction cache (timings then describe that decode). */

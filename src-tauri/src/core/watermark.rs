@@ -142,67 +142,184 @@ fn is_candidate(it: &TextItem) -> bool {
     && !is_invisible(it)
 }
 
-#[derive(Debug, Default)]
-struct RepeatInfo {
-  pages: HashSet<u32>,
-  /// One bbox centre per page (first occurrence): `(page, cx, cy)`.
-  centers: Vec<(u32, f64, f64)>,
+/// Per-page accumulator used by the first statistics pass. Only a compact
+/// hash of the normalised text and the number of distinct pages it appears on
+/// are kept; the strings themselves are never retained unless the text turns
+/// out to be repeated (docs/design/00023 §性能).
+#[derive(Debug, Default, Clone, Copy)]
+struct PageCount {
+  last_page: u32,
+  pages: u32,
 }
 
 struct DocStats {
   body_font: f32,
-  pages_with_text: u32,
-  repeat: HashMap<String, RepeatInfo>,
+  /// Normalised-text key per item (0 = not a repeat-range candidate). Kept so
+  /// the anchor pass and the classification pass never re-normalise the whole
+  /// document (docs/design/00023 §性能).
+  keys: Vec<u64>,
+  /// Repeated candidates only: key -> whether the occurrences are anchored.
+  /// A key present in the map is repeated by definition; the value is
+  /// `anchored`. Empty when no candidate repeats across enough pages.
+  verdicts: HashMap<u64, bool>,
+}
+
+/// Stable 64-bit FNV-1a hash of a normalised string (length folded in so two
+/// strings of different byte length never share a key trivially). Used only as
+/// an in-memory grouping key for one scan; collisions between distinct
+/// 2..=60-char strings are negligible and would at worst shade one extra
+/// candidate. Forced odd so `0` can mean "no key".
+fn norm_key(norm: &str) -> u64 {
+  let mut hash = 0xcbf29ce484222325u64;
+  for byte in norm.as_bytes() {
+    hash ^= *byte as u64;
+    hash = hash.wrapping_mul(0x100000001b3);
+  }
+  hash ^= (norm.len() as u64).wrapping_mul(0x9e3779b97f4a7c15);
+  hash = hash.wrapping_mul(0x100000001b3);
+  hash | 1
 }
 
 impl DocStats {
-  fn build(items: &[TextItem]) -> Self {
+  /// Build the document-wide statistics in two linear passes over the items:
+  ///
+  /// 1. count distinct pages per candidate text (compact hash -> page count),
+  ///    collect the char-weighted body-font histogram and record each item's
+  ///    normalised-text key;
+  /// 2. for the handful of texts that actually repeat across enough pages,
+  ///    collect one bbox centre per page and decide `anchored` once.
+  ///
+  /// `order` yields `(original_index, item)` in stable page order, so
+  /// `last_page` is enough to count distinct pages. It is an iterator (not a
+  /// slice of references) so the common already-sorted case allocates no
+  /// ordering vector at all.
+  fn build<'a, I>(order: I, items_len: usize) -> Self
+  where
+    I: Iterator<Item = (usize, &'a TextItem)> + Clone,
+  {
     let mut pages_with_text: HashSet<u32> = HashSet::new();
-    // (font_size, char weight) for the body-font weighted median.
-    let mut fonts: Vec<(f32, usize)> = Vec::new();
-    let mut repeat: HashMap<String, RepeatInfo> = HashMap::new();
+    // font_size bits -> total char weight (positive floats: bit order == value order).
+    let mut fonts: HashMap<u32, usize> = HashMap::new();
+    let mut counts: HashMap<u64, PageCount> = HashMap::new();
+    let mut keys: Vec<u64> = vec![0; items_len];
 
-    for it in items {
+    for (idx, it) in order.clone() {
       if !is_candidate(it) {
         continue;
       }
       pages_with_text.insert(it.page);
       let chars = it.text.chars().count();
       if axis_distance(it.rotation) <= AXIS_TOL_DEG && it.font_size > 0.0 {
-        fonts.push((it.font_size, chars.max(1)));
+        *fonts.entry(it.font_size.to_bits()).or_insert(0) += chars.max(1);
       }
       let norm = normalize(&it.text);
       let len = norm.chars().count();
       if (REPEAT_MIN_LEN..=REPEAT_MAX_LEN).contains(&len) {
-        let entry = repeat.entry(norm).or_default();
-        if entry.pages.insert(it.page) {
-          let cx = it.x as f64 + it.width as f64 / 2.0;
-          let cy = it.y as f64 + it.height as f64 / 2.0;
-          entry.centers.push((it.page, cx, cy));
+        let key = norm_key(&norm);
+        if let Some(slot) = keys.get_mut(idx) {
+          *slot = key;
+        }
+        let entry = counts.entry(key).or_insert(PageCount {
+          last_page: it.page,
+          pages: 0,
+        });
+        if entry.pages == 0 || entry.last_page != it.page {
+          entry.last_page = it.page;
+          entry.pages += 1;
         }
       }
     }
 
     // Char-weighted median font size: robust against a few oversized items.
-    fonts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let total: usize = fonts.iter().map(|(_, w)| *w).sum();
+    let mut fonts: Vec<(u32, usize)> = fonts.into_iter().collect();
+    fonts.sort_unstable_by_key(|(bits, _)| *bits);
+    let total: usize = fonts.iter().map(|(_, weight)| *weight).sum();
     let mut body_font = 0.0f32;
     if total > 0 {
       let half = total as f64 / 2.0;
       let mut acc = 0usize;
-      for (size, weight) in &fonts {
+      for (bits, weight) in &fonts {
         acc += *weight;
         if acc as f64 >= half {
-          body_font = *size;
+          body_font = f32::from_bits(*bits);
           break;
+        }
+      }
+    }
+
+    let pages_with_text = pages_with_text.len() as u32;
+    let threshold = ((pages_with_text as f32) * REPEAT_PAGE_RATIO).ceil() as usize;
+
+    // Repeated texts are rare (watermarks, running headers, form labels);
+    // everything else in `counts` is dropped here without ever allocating a
+    // string for it.
+    let mut verdicts: HashMap<u64, bool> = HashMap::new();
+    if pages_with_text >= 2 {
+      let threshold = threshold.max(2);
+      verdicts.reserve(counts.len().min(64));
+      for (&key, count) in &counts {
+        if count.pages as usize >= threshold {
+          verdicts.insert(key, false);
+        }
+      }
+    }
+    drop(counts);
+    drop(fonts);
+
+    // Second pass: anchor check for repeated candidates only. Occurrences are
+    // visited in page order, so `last_page` keeps the first centre per page -
+    // the same sample the old per-item median used.
+    if !verdicts.is_empty() {
+      struct Centers {
+        last_page: u32,
+        xs: Vec<f64>,
+        ys: Vec<f64>,
+      }
+      let mut centers: HashMap<u64, Centers> = HashMap::with_capacity(verdicts.len());
+      for (idx, it) in order {
+        let Some(&key) = keys.get(idx) else { continue };
+        if key == 0 || !verdicts.contains_key(&key) {
+          continue;
+        }
+        if !is_candidate(it) {
+          continue;
+        }
+        let entry = centers.entry(key).or_insert(Centers {
+          last_page: 0,
+          xs: Vec::new(),
+          ys: Vec::new(),
+        });
+        if entry.xs.is_empty() || entry.last_page != it.page {
+          entry.last_page = it.page;
+          entry.xs.push(it.x as f64 + it.width as f64 / 2.0);
+          entry.ys.push(it.y as f64 + it.height as f64 / 2.0);
+        }
+      }
+      for (key, mut acc) in centers {
+        let anchored = acc.xs.len() >= 2 && {
+          let n = acc.xs.len();
+          let (_, mx_ref, _) = acc.xs.select_nth_unstable_by(n / 2, |a, b| a.total_cmp(b));
+          let mx = *mx_ref;
+          let (_, my_ref, _) = acc.ys.select_nth_unstable_by(n / 2, |a, b| a.total_cmp(b));
+          let my = *my_ref;
+          let close = acc
+            .xs
+            .iter()
+            .zip(acc.ys.iter())
+            .filter(|(x, y)| (**x - mx).abs() <= ANCHOR_TOL_PT && (**y - my).abs() <= ANCHOR_TOL_PT)
+            .count();
+          close as f64 / n as f64 >= ANCHOR_RATIO
+        };
+        if let Some(slot) = verdicts.get_mut(&key) {
+          *slot = anchored;
         }
       }
     }
 
     Self {
       body_font,
-      pages_with_text: pages_with_text.len() as u32,
-      repeat,
+      keys,
+      verdicts,
     }
   }
 
@@ -212,53 +329,26 @@ impl DocStats {
       && font_size >= self.body_font + OVERSIZE_MIN_EXTRA
   }
 
-  fn repeat_threshold(&self) -> usize {
-    ((self.pages_with_text as f32) * REPEAT_PAGE_RATIO).ceil() as usize
-  }
-
-  fn is_repeated(&self, norm: &str) -> bool {
-    if self.pages_with_text < 2 || norm.is_empty() {
-      return false;
+  /// `(repeated, anchored)` for one item's precomputed normalised-text key.
+  fn repeat_verdict(&self, key: u64) -> (bool, bool) {
+    if key == 0 {
+      return (false, false);
     }
-    let Some(info) = self.repeat.get(norm) else {
-      return false;
-    };
-    let threshold = self.repeat_threshold().max(2);
-    info.pages.len() >= threshold
-  }
-
-  fn is_anchored(&self, norm: &str) -> bool {
-    let Some(info) = self.repeat.get(norm) else {
-      return false;
-    };
-    if info.centers.len() < 2 {
-      return false;
+    match self.verdicts.get(&key) {
+      Some(&anchored) => (true, anchored),
+      None => (false, false),
     }
-    let median = |vals: &mut Vec<f64>| -> f64 {
-      vals.sort_by(|a, b| a.total_cmp(b));
-      vals[vals.len() / 2]
-    };
-    let mut xs: Vec<f64> = info.centers.iter().map(|(_, x, _)| *x).collect();
-    let mut ys: Vec<f64> = info.centers.iter().map(|(_, _, y)| *y).collect();
-    let mx = median(&mut xs);
-    let my = median(&mut ys);
-    let close = info
-      .centers
-      .iter()
-      .filter(|(_, x, y)| (x - mx).abs() <= ANCHOR_TOL_PT && (y - my).abs() <= ANCHOR_TOL_PT)
-      .count();
-    close as f64 / info.centers.len() as f64 >= ANCHOR_RATIO
   }
 }
 
-fn keyword_hit(norm: &str, keywords: &[String]) -> bool {
+/// Keyword matching against keywords already passed through [`normalize`].
+fn keyword_hit(norm: &str, normalized_keywords: &[String]) -> bool {
   if norm.is_empty() {
     return false;
   }
-  keywords.iter().any(|kw| {
-    let kw = normalize(kw);
-    !kw.is_empty() && norm.contains(&kw)
-  })
+  normalized_keywords
+    .iter()
+    .any(|kw| !kw.is_empty() && norm.contains(kw.as_str()))
 }
 
 /// Scan the document's positioned text items and classify watermark items.
@@ -266,7 +356,26 @@ pub fn scan(items: &[TextItem], opts: &WatermarkOptions) -> WatermarkScan {
   if !opts.enabled || items.is_empty() {
     return WatermarkScan::default();
   }
-  let stats = DocStats::build(items);
+
+  // Statistics need a page-ordered view (distinct-page counting and one centre
+  // per page). Extractions are already sorted, so the common path borrows the
+  // slice directly; only unordered callers pay for a stable sort.
+  let stats = if items.windows(2).all(|pair| pair[0].page <= pair[1].page) {
+    DocStats::build(items.iter().enumerate(), items.len())
+  } else {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&idx| items[idx].page);
+    DocStats::build(order.iter().map(|&idx| (idx, &items[idx])), items.len())
+  };
+
+  let keywords: Vec<String> = opts
+    .keywords
+    .iter()
+    .map(|kw| normalize(kw))
+    .filter(|kw| !kw.is_empty())
+    .collect();
+  let has_keywords = !keywords.is_empty();
+
   let mut scan = WatermarkScan::default();
   let mut seen_texts: HashSet<String> = HashSet::new();
 
@@ -274,15 +383,21 @@ pub fn scan(items: &[TextItem], opts: &WatermarkOptions) -> WatermarkScan {
     if !is_candidate(it) {
       continue;
     }
-    let norm = normalize(&it.text);
     let pale = is_pale(it.fill_color);
     let oversized = stats.is_oversized(it.font_size);
-    let repeated = stats.is_repeated(&norm);
-    let anchored = stats.is_anchored(&norm);
+    let key = stats.keys.get(idx).copied().unwrap_or(0);
+    let (repeated, anchored) = stats.repeat_verdict(key);
 
-    let hit = keyword_hit(&norm, &opts.keywords) // R0
+    // Normalising every item just to test keywords is expensive on a 100 MB
+    // document; only do it when keywords are configured or the item is already
+    // a hit (to record its text for `strip_markdown`).
+    let keyword_norm = has_keywords.then(|| normalize(&it.text));
+    let hit = keyword_norm
+      .as_ref()
+      .is_some_and(|norm| keyword_hit(norm, &keywords)) // R0
       || (axis_distance(it.rotation) > AXIS_TOL_DEG && (pale || oversized || repeated)) // R1
       || (repeated && anchored && (pale || oversized)) // R2
+      || (repeated && pale && oversized) // R2b: repeated pale oversized text whose centre shifts between pages (e.g. tiled tiles merged into runs of different length)
       || (is_vertical_or_upside_down(it.rotation) && oversized && pale && repeated) // R3
       || (font_hint(&it.font) && (pale || repeated)); // R4
 
@@ -291,6 +406,7 @@ pub fn scan(items: &[TextItem], opts: &WatermarkOptions) -> WatermarkScan {
       scan.removed_items += 1;
       scan.removed_chars += it.text.chars().count();
       scan.pages.push(it.page);
+      let norm = keyword_norm.unwrap_or_else(|| normalize(&it.text));
       if !norm.is_empty() && seen_texts.insert(norm.clone()) {
         scan.texts.push(norm);
       }
@@ -559,6 +675,29 @@ mod tests {
   }
 
   #[test]
+  fn repeated_pale_oversized_without_anchor_is_dropped_as_r2b() {
+    // Tiled watermarks whose runs get merged differently on each page have
+    // shifting centres (not anchored) but are still repeated + pale + oversized.
+    let mut items = Vec::new();
+    for page in 1..=4u32 {
+      items.push(item(
+        "body page content that keeps the body font size dominant across the whole test document",
+        page,
+        72.0,
+        700.0,
+      ));
+      items.push(with(
+        item("CONFIDENTIALCONFIDENTIAL", page, 14.0, 100.0 + page as f32 * 80.0),
+        27.0,
+        0.0,
+        gray(209),
+      ));
+    }
+    let scan = scan(&items, &opts());
+    assert_eq!(scan.removed_items, 4);
+  }
+
+  #[test]
   fn repeated_but_not_anchored_is_kept() {
     let mut items = Vec::new();
     for page in 1..=4u32 {
@@ -672,6 +811,31 @@ mod tests {
     assert_eq!(kept.len(), 2);
     assert_eq!(kept[0].text, "a");
     assert_eq!(kept[1].text, "b");
+  }
+
+  #[test]
+  fn tiled_watermark_repeated_many_times_per_page_is_dropped_completely() {
+    // Regression guard for the per-item anchor check: every occurrence of a
+    // tiled watermark used to re-sort the per-page centres, making this
+    // O(occurrences × pages log pages). All 2400 tiled items must still drop.
+    let mut items = Vec::new();
+    for page in 1..=200u32 {
+      items.push(item(&format!("unique body line for page {page}"), page, 72.0, 700.0));
+      for row in 0..4 {
+        for col in 0..3 {
+          items.push(with(
+            item("CONFIDENTIAL", page, 100.0 + col as f32 * 120.0, 120.0 + row as f32 * 150.0),
+            27.0,
+            0.0,
+            gray(209),
+          ));
+        }
+      }
+    }
+    let result = scan(&items, &opts());
+    assert_eq!(result.removed_items, 200 * 12);
+    assert_eq!(result.pages.len(), 200);
+    assert_eq!(result.texts, vec!["confidential".to_string()]);
   }
 
   #[test]

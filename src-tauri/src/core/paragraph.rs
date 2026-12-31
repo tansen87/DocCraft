@@ -42,20 +42,42 @@ pub fn apply(
     .iter()
     .enumerate()
     .map(|(i, md)| {
-      let page_no = (i + 1) as u32;
-      // G0-a / G0-b: table pages and multi-column pages must stay untouched -
-      // joining rows would destroy a table, and joining lines would splice the
-      // end of one column to the start of the next.
-      if pages_with_tables.contains(&page_no)
-        || pages_with_columns.contains(&page_no)
-        || mode == ParagraphMode::Guided
-      {
-        return md.clone();
-      }
       let page_meta = meta.and_then(|m| m.get(i)).map(|v| v.as_slice());
-      join_page(md, page_meta, mode)
+      apply_page(
+        md,
+        page_meta,
+        (i + 1) as u32,
+        pages_with_tables,
+        pages_with_columns,
+        mode,
+      )
+      .into_owned()
     })
     .collect()
+}
+
+/// Apply the paragraph policy to one page, borrowing the input unchanged when
+/// the page is protected (table / multi-column page) or the policy is the
+/// default `Guided` one. Callers that stream pages straight into the final
+/// markdown avoid allocating a second full copy of the document this way.
+pub fn apply_page<'a>(
+  md: &'a str,
+  page_meta: Option<&[LineMeta]>,
+  page_no: u32,
+  pages_with_tables: &[u32],
+  pages_with_columns: &[u32],
+  mode: ParagraphMode,
+) -> std::borrow::Cow<'a, str> {
+  // G0-a / G0-b: table pages and multi-column pages must stay untouched -
+  // joining rows would destroy a table, and joining lines would splice the
+  // end of one column to the start of the next.
+  if pages_with_tables.contains(&page_no)
+    || pages_with_columns.contains(&page_no)
+    || mode == ParagraphMode::Guided
+  {
+    return std::borrow::Cow::Borrowed(md);
+  }
+  std::borrow::Cow::Owned(join_page(md, page_meta, mode))
 }
 
 /// Single-page helper for OCR results (no geometry available): runs the
