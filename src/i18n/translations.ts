@@ -530,9 +530,9 @@ const en = {
 export type TranslationKey = keyof typeof en;
 
 const zh: Record<TranslationKey, string> = {
-  "tabs.pdftomd": "PDF转MD",
-  "tabs.imgtomd": "图片转MD",
-  "tabs.mdtoexcel": "MD转Excel",
+  "tabs.pdftomd": "PDF 转 MD",
+  "tabs.imgtomd": "图片 转 MD",
+  "tabs.mdtoexcel": "MD 转 Excel",
   "tabs.settings": "设置",
 
   "theme.light": "亮色",

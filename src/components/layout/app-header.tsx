@@ -18,6 +18,10 @@ import { cn } from "@/lib/utils";
 
 export type WorkspaceTab = "pdftomd" | "imgtomd" | "mdtoexcel" | "settings";
 
+/** Shared segmented-tab trigger styling (no icons; white active card + short underline). */
+const HEADER_TAB_CLASS =
+  "group relative inline-flex h-7 flex-none items-center justify-center rounded-[7px] border border-transparent px-3.5 text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none data-[state=active]:border-border/60 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-[0_1px_2px_rgba(0,0,0,0.08),0_2px_6px_rgba(0,0,0,0.06)] dark:data-[state=active]:border-border dark:data-[state=active]:bg-background dark:data-[state=active]:text-foreground";
+
 interface AppHeaderProps {
   activeTab: WorkspaceTab;
   onTabChange: (tab: WorkspaceTab) => void;
@@ -80,24 +84,27 @@ export function AppHeader({ activeTab, onTabChange }: AppHeaderProps) {
         value={activeTab}
         onValueChange={(v) => onTabChange(v as WorkspaceTab)}
       >
-        <TabsList className="glass-surface border border-border/50 bg-transparent">
-          <TabsTrigger
-            value="pdftomd"
-            className="data-active:glass-surface data-active:bg-transparent dark:data-active:bg-transparent"
-          >
+        <TabsList className="h-9 rounded-[11px] border border-border/60 bg-foreground/[0.035] p-[3px] shadow-[inset_0_1px_0_rgba(255,255,255,0.35)] backdrop-blur-md dark:border-border/80 dark:bg-foreground/[0.06] dark:shadow-none">
+          <TabsTrigger value="pdftomd" className={HEADER_TAB_CLASS}>
             {t("tabs.pdftomd")}
+            <span
+              aria-hidden
+              className="pointer-events-none absolute bottom-[3px] left-1/2 h-0.5 w-4 -translate-x-1/2 rounded-full bg-foreground opacity-0 transition-opacity group-data-[state=active]:opacity-100"
+            />
           </TabsTrigger>
-          <TabsTrigger
-            value="imgtomd"
-            className="data-active:glass-surface data-active:bg-transparent dark:data-active:bg-transparent"
-          >
+          <TabsTrigger value="imgtomd" className={HEADER_TAB_CLASS}>
             {t("tabs.imgtomd")}
+            <span
+              aria-hidden
+              className="pointer-events-none absolute bottom-[3px] left-1/2 h-0.5 w-4 -translate-x-1/2 rounded-full bg-foreground opacity-0 transition-opacity group-data-[state=active]:opacity-100"
+            />
           </TabsTrigger>
-          <TabsTrigger
-            value="mdtoexcel"
-            className="data-active:glass-surface data-active:bg-transparent dark:data-active:bg-transparent"
-          >
+          <TabsTrigger value="mdtoexcel" className={HEADER_TAB_CLASS}>
             {t("tabs.mdtoexcel")}
+            <span
+              aria-hidden
+              className="pointer-events-none absolute bottom-[3px] left-1/2 h-0.5 w-4 -translate-x-1/2 rounded-full bg-foreground opacity-0 transition-opacity group-data-[state=active]:opacity-100"
+            />
           </TabsTrigger>
         </TabsList>
       </Tabs>
